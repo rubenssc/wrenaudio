@@ -17,7 +17,7 @@ use wrenaudio_net::{
 use wrenaudio_protocol::{CodecPreset, PairingUri};
 
 use crate::{
-    autostart,
+    ConsoleActivationListener, autostart,
     theme,
     tray::{ConsoleTray as TrayController, TrayAction},
 };
@@ -49,6 +49,7 @@ pub struct WrenUiApp {
     commands: Option<mpsc::Sender<AppCommand>>,
     initial: RuntimeSnapshot,
     tray: Option<TrayController>,
+    activation: ConsoleActivationListener,
     autostart: bool,
     hidden: bool,
     quitting: bool,
@@ -66,6 +67,7 @@ impl WrenUiApp {
         commands: Option<mpsc::Sender<AppCommand>>,
         initial: RuntimeSnapshot,
         minimized: bool,
+        activation: ConsoleActivationListener,
     ) -> Self {
         theme::install(ctx);
         let (autostart, local_error) = match autostart::enabled() {
@@ -85,6 +87,7 @@ impl WrenUiApp {
             commands,
             initial,
             tray,
+            activation,
             autostart,
             hidden,
             quitting: false,
@@ -591,6 +594,9 @@ impl eframe::App for WrenUiApp {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             self.hidden = true;
+        }
+        if !self.quitting && self.activation.take_request() {
+            self.open(ctx);
         }
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32();
