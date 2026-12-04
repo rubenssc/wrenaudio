@@ -87,7 +87,7 @@ Top: wordmark row "WrenAudio" (`title`, `textSecondary`).
   - Connecting: "Looking for {first PC name}…"
   - Ready: "Connected to {pc}. Audio starts on its own when your PC needs it."
   - Live: "{pc} is using your {microphone | speaker | microphone and speaker}."
-- Telemetry (Ready/Live only, `telemetry`, `textTertiary`): `12 ms · 84% battery · Speaker` (omit missing parts; add "charging" when charging).
+- Telemetry (Ready/Live only, `telemetry`, `textTertiary`): `12 ms · Speaker` (omit missing parts).
 - Primary action under hero: Not set up → `PrimaryButton("Pair a computer")`; Off → `PrimaryButton("Turn on")`; otherwise `SecondaryButton("Turn off")`.
 
 **Finish setup** card (only if any item missing; above Audio): `SectionLabel("Finish setup")`, rows with Attention well:

@@ -2,11 +2,12 @@
 
 ## Last Updated
 
-- 2026-12-04 22:39 (+05:45) · Codex (Standalone)
+- 2026-12-04 22:47 (+05:45) · Codex (Standalone)
 
 ## Current Status & Recent Progress
 
-- Added a README showcase with four linked 1000 × 1710 WebPs from the API 30 emulator. The emulator paired with a loopback WrenAudio test peer to show genuine standby, connection, and audio quality states. The assets total about 306 KB. Verified their screen pixels against the captures and rendered the gallery locally at desktop and mobile widths.
+- Android Home telemetry now shows latency and audio route. Verified in connected standby in both themes, and all 13 JVM tests and the debug build passed. WrenAudio was in use on CPH2719, so the patched APK was verified on the emulator.
+- Refreshed the four 1000 × 1710 README mockups with more clearance around the native clock, Wi-Fi, and battery icons. The API 30 emulator paired with a loopback WrenAudio peer for the connected views. The screen and status-bar pixels match the captures, and the gallery fits desktop and mobile widths.
 - The user authorized agents to commit their completed, verified WrenAudio changes locally by default. `AGENTS.md` records the standing permission and the separate approval for remotes and publication.
 - Recorded the first local Git baseline on `main`. Audited the candidate files for generated artifacts and scanned for common credential patterns. GitHub publication is pending authorization.
 - Baseline verification passed Windows Clippy, 31 Rust tests, the Windows release build, and Android's 13 tests and debug build.
@@ -25,7 +26,9 @@
 
 ## Modified Files
 
-- `README.md`, `assets/showcase/android-*.webp` — four full-screen captures in matching device frames, with descriptive alternative text and links to the full-resolution images.
+- `android/.../ui/HomeScreen.kt`, `design-system/wrenaudio/ANDROID.md` — display and spec for Home telemetry.
+- `assets/showcase/android-*.webp` — updated Android captures and wider clearance around the status bar.
+- `README.md` — gallery and descriptive links to the full-resolution images.
 - `AGENTS.md` — standing permission for focused local commits.
 - `.gitignore` — exclude generated Java heap dumps from Git.
 - `android/.../ui/glass/LiquidGlassNavBar.kt` — tab touch feedback and rounded keyboard-focus outline.
@@ -37,7 +40,7 @@
 
 ## Pending Tasks
 
-1. Review the redesign and navbar on CPH2719 in dark and light themes, including the hardware blur and refraction.
+1. Install the new APK when WrenAudio is idle on CPH2719. Review the redesign and navbar in dark and light themes, including the hardware blur and refraction.
 2. Verify on CPH2719 that changing quality from either app updates the other, then restore Balanced.
 3. Verify the diagnostic tone, full duplex, single-cable contention, device hotplug, and Wi-Fi reconnect.
 4. Finalize the walkthrough. Keep the repo local until the user authorizes a remote or publication.
