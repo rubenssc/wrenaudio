@@ -30,13 +30,17 @@ fn pairing_exchange() {
     let phone = IdentityKeypair::generate();
     let pc = IdentityKeypair::generate();
     let (client, init) =
-        PairingHandshake::phone_start(&phone, "Phone".into(), "031415", Some(pc.public_key())).unwrap();
+        PairingHandshake::phone_start(&phone, "Phone".into(), "031415", Some(pc.public_key()))
+            .unwrap();
     let (server, resp) =
         PairingHandshake::pc_respond(&pc, "PC".into(), "031415", &json_roundtrip(&init)).unwrap();
     let (pending, confirm) = client.confirm(&json_roundtrip(&resp)).unwrap();
     let (phone_pk, result) = server.finish(&json_roundtrip(&confirm)).unwrap();
     assert_eq!(phone_pk, phone.public_key());
-    assert_eq!(pending.finish(&json_roundtrip(&result)).unwrap(), pc.public_key());
+    assert_eq!(
+        pending.finish(&json_roundtrip(&result)).unwrap(),
+        pc.public_key()
+    );
 }
 
 #[test]
@@ -46,12 +50,19 @@ fn pairing_rejects_wrong_pin_and_invalid_signatures() {
     for (pin, corrupt) in [("999999", false), ("031415", true)] {
         let (client, init) =
             PairingHandshake::phone_start(&phone, "Phone".into(), pin, None).unwrap();
-        let (_, mut resp) = PairingHandshake::pc_respond(&pc, "PC".into(), "031415", &init).unwrap();
+        let (_, mut resp) =
+            PairingHandshake::pc_respond(&pc, "PC".into(), "031415", &init).unwrap();
         if corrupt {
             resp.pc_sig[0] ^= 1;
-            assert!(matches!(client.confirm(&resp), Err(ProtocolError::InvalidSignature)));
+            assert!(matches!(
+                client.confirm(&resp),
+                Err(ProtocolError::InvalidSignature)
+            ));
         } else {
-            assert!(matches!(client.confirm(&resp), Err(ProtocolError::InvalidProof)));
+            assert!(matches!(
+                client.confirm(&resp),
+                Err(ProtocolError::InvalidProof)
+            ));
         }
     }
     let (client, init) =
@@ -59,7 +70,10 @@ fn pairing_rejects_wrong_pin_and_invalid_signatures() {
     let (server, resp) = PairingHandshake::pc_respond(&pc, "PC".into(), "031415", &init).unwrap();
     let (_, mut confirm) = client.confirm(&resp).unwrap();
     confirm.phone_sig[0] ^= 1;
-    assert!(matches!(server.finish(&confirm), Err(ProtocolError::InvalidSignature)));
+    assert!(matches!(
+        server.finish(&confirm),
+        Err(ProtocolError::InvalidSignature)
+    ));
 }
 
 #[test]
@@ -72,8 +86,12 @@ fn session_exchange_and_allowlist() {
         Err(ProtocolError::UnpairedDevice)
     ));
     let (server, resp) = SessionHandshake::pc_respond(
-        &pc, &json_roundtrip(&init), |pk| pk == &phone.public_key(), 48121,
-    ).unwrap();
+        &pc,
+        &json_roundtrip(&init),
+        |pk| pk == &phone.public_key(),
+        48121,
+    )
+    .unwrap();
     let (client_keys, finish) = client.finish(&json_roundtrip(&resp)).unwrap();
     let server_keys = server.finish(&json_roundtrip(&finish)).unwrap();
     assert!(client_keys == server_keys);
@@ -148,8 +166,14 @@ fn handshake_frame_vectors() {
     assert_eq!(payload, s(&v, "pair_init_json").as_bytes());
     let frame = encode_handshake_frame(HandshakeFrameKind::PairInit, &payload).unwrap();
     assert_eq!(frame, bytes(&v, "pair_init_frame"));
-    assert_eq!(decode_handshake_frame(&frame).unwrap(), (HandshakeFrameKind::PairInit, payload.as_slice()));
-    assert!(matches!(decode_handshake_frame(&frame[..frame.len() - 1]), Err(ProtocolError::InvalidPacket)));
+    assert_eq!(
+        decode_handshake_frame(&frame).unwrap(),
+        (HandshakeFrameKind::PairInit, payload.as_slice())
+    );
+    assert!(matches!(
+        decode_handshake_frame(&frame[..frame.len() - 1]),
+        Err(ProtocolError::InvalidPacket)
+    ));
 }
 
 #[test]
@@ -159,18 +183,32 @@ fn control_channel_vector_and_replay() {
     let s2c = fixed(&v, "k_ctrl_s2c");
     let mut tx = ControlCipher::new(&c2s, &s2c);
     let mut rx = ControlCipher::new(&s2c, &c2s);
-    let ping = ControlMessage::Ping { timestamp_ms: u64::MAX };
+    let ping = ControlMessage::Ping {
+        timestamp_ms: u64::MAX,
+    };
     let plaintext = serde_json::to_vec(&ping).unwrap();
     assert_eq!(plaintext, s(&v, "control_json").as_bytes());
     let frame = tx.encrypt(&plaintext).unwrap();
     assert_eq!(frame, bytes(&v, "control_frame"));
     let second = tx.encrypt(&plaintext).unwrap();
-    assert!(matches!(rx.decrypt(&second), Err(ProtocolError::InvalidPacket)));
+    assert!(matches!(
+        rx.decrypt(&second),
+        Err(ProtocolError::InvalidPacket)
+    ));
     let mut bad = frame.clone();
     bad[12] ^= 1;
-    assert!(matches!(rx.decrypt(&bad), Err(ProtocolError::DecryptionFailed)));
-    assert_eq!(serde_json::from_slice::<ControlMessage>(&rx.decrypt(&frame).unwrap()).unwrap(), ping);
-    assert!(matches!(rx.decrypt(&frame), Err(ProtocolError::ReplayDetected)));
+    assert!(matches!(
+        rx.decrypt(&bad),
+        Err(ProtocolError::DecryptionFailed)
+    ));
+    assert_eq!(
+        serde_json::from_slice::<ControlMessage>(&rx.decrypt(&frame).unwrap()).unwrap(),
+        ping
+    );
+    assert!(matches!(
+        rx.decrypt(&frame),
+        Err(ProtocolError::ReplayDetected)
+    ));
     assert_eq!(rx.decrypt(&second).unwrap(), plaintext);
 }
 
@@ -178,18 +216,36 @@ fn control_channel_vector_and_replay() {
 fn audio_quality_control_preserves_legacy_phone_state() {
     let v = vectors();
     let phone_state = |audio_quality_control| ControlMessage::PhoneState {
-        mic_active: false, speaker_active: false, privacy_muted: false, battery_pct: 75,
-        charging: false, route: "Speaker".into(), audio_quality_control,
+        mic_active: false,
+        speaker_active: false,
+        privacy_muted: false,
+        battery_pct: 75,
+        charging: false,
+        route: "Speaker".into(),
+        audio_quality_control,
     };
     for (key, message) in [
-        ("audio_quality_request_json", ControlMessage::SetAudioQuality { codec: CodecPreset::Opus5ms }),
-        ("audio_quality_state_json", ControlMessage::AudioQuality { codec: CodecPreset::Opus10ms }),
+        (
+            "audio_quality_request_json",
+            ControlMessage::SetAudioQuality {
+                codec: CodecPreset::Opus5ms,
+            },
+        ),
+        (
+            "audio_quality_state_json",
+            ControlMessage::AudioQuality {
+                codec: CodecPreset::Opus10ms,
+            },
+        ),
         ("legacy_phone_state_json", phone_state(false)),
         ("audio_quality_capable_phone_state_json", phone_state(true)),
     ] {
         let expected = s(&v, key);
         assert_eq!(serde_json::to_string(&message).unwrap(), expected);
-        assert_eq!(serde_json::from_str::<ControlMessage>(expected).unwrap(), message);
+        assert_eq!(
+            serde_json::from_str::<ControlMessage>(expected).unwrap(),
+            message
+        );
     }
 }
 
@@ -212,11 +268,23 @@ fn udp_vector_and_replay() {
     let mut replay = ReplayWindow::new();
     let mut altered = packet.clone();
     altered[8] ^= 1;
-    assert!(matches!(open_audio_packet(&key, &mut replay, &altered), Err(ProtocolError::DecryptionFailed)));
-    assert_eq!(open_audio_packet(&key, &mut replay, &packet).unwrap(), (header, plaintext));
-    assert!(matches!(open_audio_packet(&key, &mut replay, &packet), Err(ProtocolError::ReplayDetected)));
+    assert!(matches!(
+        open_audio_packet(&key, &mut replay, &altered),
+        Err(ProtocolError::DecryptionFailed)
+    ));
+    assert_eq!(
+        open_audio_packet(&key, &mut replay, &packet).unwrap(),
+        (header, plaintext)
+    );
+    assert!(matches!(
+        open_audio_packet(&key, &mut replay, &packet),
+        Err(ProtocolError::ReplayDetected)
+    ));
     assert!(replay.accept(u64::from(header.seq) - 63).is_ok());
-    assert!(matches!(replay.accept(u64::from(header.seq) - 64), Err(ProtocolError::ReplayDetected)));
+    assert!(matches!(
+        replay.accept(u64::from(header.seq) - 64),
+        Err(ProtocolError::ReplayDetected)
+    ));
 }
 
 #[test]
@@ -231,7 +299,11 @@ fn pairing_uri_round_trip() {
     };
     assert_eq!(uri.to_string(), s(&v, "pairing_uri"));
     assert!(uri.to_string().parse::<PairingUri>().unwrap() == uri);
-    assert!(uri.to_string().replace("%C3%A9", "%FF").parse::<PairingUri>().is_err());
+    assert!(uri
+        .to_string()
+        .replace("%C3%A9", "%FF")
+        .parse::<PairingUri>()
+        .is_err());
 }
 
 #[test]

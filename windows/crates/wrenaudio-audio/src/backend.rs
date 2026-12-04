@@ -7,7 +7,10 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EndpointFlow { Render, Capture }
+pub enum EndpointFlow {
+    Render,
+    Capture,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioEndpointInfo {
@@ -64,12 +67,18 @@ pub struct ActivityMonitorHandle {
 
 impl ActivityMonitorHandle {
     pub(crate) fn spawn(
-        name: &str, work: impl FnOnce(Receiver<()>) + Send + 'static,
+        name: &str,
+        work: impl FnOnce(Receiver<()>) + Send + 'static,
     ) -> Result<Self, AudioError> {
         let (stop, rx) = bounded(1);
-        let worker = thread::Builder::new().name(name.into()).spawn(move || work(rx))
+        let worker = thread::Builder::new()
+            .name(name.into())
+            .spawn(move || work(rx))
             .map_err(|e| AudioError::Wasapi(e.to_string()))?;
-        Ok(Self { stop, worker: Some(worker) })
+        Ok(Self {
+            stop,
+            worker: Some(worker),
+        })
     }
 }
 
@@ -87,7 +96,9 @@ pub trait AudioBackend: Send + Sync + 'static {
     fn open_mic_sink(&self, endpoint_id: &str) -> Result<Box<dyn MicSink>, AudioError>;
     fn open_speaker_source(&self, endpoint_id: &str) -> Result<Box<dyn SpeakerSource>, AudioError>;
     fn start_activity_monitor(
-        &self, config: ActivityMonitorConfig, events: Sender<StreamActivityEvent>,
+        &self,
+        config: ActivityMonitorConfig,
+        events: Sender<StreamActivityEvent>,
     ) -> Result<ActivityMonitorHandle, AudioError>;
 }
 
@@ -108,22 +119,41 @@ impl Default for InMemoryMockBackend {
         let (speaker_tx, speaker_rx) = bounded(128);
         let (activity_tx, activity_rx) = bounded(128);
         let endpoint = |id: &str, flow, channels| AudioEndpointInfo {
-            id: id.into(), name: id.into(), flow, sample_rate: 48_000, channels, is_virtual_hint: true, is_default: false,
+            id: id.into(),
+            name: id.into(),
+            flow,
+            sample_rate: 48_000,
+            channels,
+            is_virtual_hint: true,
+            is_default: false,
         };
         Self {
-            endpoints: vec![endpoint("mock-render", EndpointFlow::Render, 2),
-                endpoint("mock-capture", EndpointFlow::Capture, 2)],
-            mic_tx, mic_rx, speaker_tx, speaker_rx, activity_tx, activity_rx,
+            endpoints: vec![
+                endpoint("mock-render", EndpointFlow::Render, 2),
+                endpoint("mock-capture", EndpointFlow::Capture, 2),
+            ],
+            mic_tx,
+            mic_rx,
+            speaker_tx,
+            speaker_rx,
+            activity_tx,
+            activity_rx,
             current_activity: Mutex::new([
-                StreamActivityEvent::MicDemand(false), StreamActivityEvent::SpeakerDemand(false),
-                StreamActivityEvent::SpeakerVolume { volume: 1.0, muted: false },
+                StreamActivityEvent::MicDemand(false),
+                StreamActivityEvent::SpeakerDemand(false),
+                StreamActivityEvent::SpeakerVolume {
+                    volume: 1.0,
+                    muted: false,
+                },
             ]),
         }
     }
 }
 
 impl InMemoryMockBackend {
-    pub fn microphone_frames(&self) -> Receiver<Vec<i16>> { self.mic_rx.clone() }
+    pub fn microphone_frames(&self) -> Receiver<Vec<i16>> {
+        self.mic_rx.clone()
+    }
 
     pub fn queue_speaker_frame(&self, stereo: Vec<i16>) -> Result<(), AudioError> {
         try_enqueue(&self.speaker_tx, stereo)
@@ -136,12 +166,18 @@ impl InMemoryMockBackend {
             StreamActivityEvent::SpeakerVolume { .. } => 2,
             StreamActivityEvent::EndpointsChanged => return try_enqueue(&self.activity_tx, event),
         };
-        self.current_activity.lock().map_err(|_| AudioError::ChannelClosed)?[index] = event;
+        self.current_activity
+            .lock()
+            .map_err(|_| AudioError::ChannelClosed)?[index] = event;
         try_enqueue(&self.activity_tx, event)
     }
 
     fn endpoint(&self, id: &str, flow: Option<EndpointFlow>) -> Result<(), AudioError> {
-        if self.endpoints.iter().any(|p| p.id == id && flow.is_none_or(|f| p.flow == f)) {
+        if self
+            .endpoints
+            .iter()
+            .any(|p| p.id == id && flow.is_none_or(|f| p.flow == f))
+        {
             Ok(())
         } else {
             Err(AudioError::DeviceNotFound(id.into()))
@@ -158,7 +194,8 @@ pub(crate) fn try_enqueue<T>(tx: &Sender<T>, value: T) -> Result<(), AudioError>
 }
 
 pub(crate) fn receive_frame(
-    rx: &Receiver<Vec<i16>>, timeout: Duration,
+    rx: &Receiver<Vec<i16>>,
+    timeout: Duration,
 ) -> Result<Option<Vec<i16>>, AudioError> {
     match rx.recv_timeout(timeout) {
         Ok(frame) => Ok(Some(frame)),
@@ -196,13 +233,20 @@ impl AudioBackend for InMemoryMockBackend {
     }
 
     fn start_activity_monitor(
-        &self, _config: ActivityMonitorConfig, events: Sender<StreamActivityEvent>,
+        &self,
+        _config: ActivityMonitorConfig,
+        events: Sender<StreamActivityEvent>,
     ) -> Result<ActivityMonitorHandle, AudioError> {
-        let initial = *self.current_activity.lock().map_err(|_| AudioError::ChannelClosed)?;
+        let initial = *self
+            .current_activity
+            .lock()
+            .map_err(|_| AudioError::ChannelClosed)?;
         let changes = self.activity_rx.clone();
         ActivityMonitorHandle::spawn("mock-activity", move |stop| {
             for event in initial {
-                if events.try_send(event).is_err() { return; }
+                if events.try_send(event).is_err() {
+                    return;
+                }
             }
             loop {
                 crossbeam_channel::select! {

@@ -1,6 +1,6 @@
 use egui::{
-    Button, Color32, Context, CornerRadius, Frame, InnerResponse, Margin, RichText, Stroke, Ui,
-    Visuals, vec2,
+    vec2, Button, Color32, Context, CornerRadius, Frame, InnerResponse, Margin, RichText, Stroke,
+    Ui, Visuals,
 };
 
 pub const CANVAS: Color32 = Color32::from_rgb(0x15, 0x18, 0x1C);
@@ -92,8 +92,7 @@ pub fn primary(label: impl Into<String>) -> Button<'static> {
 }
 
 pub fn secondary_button(label: impl Into<String>) -> Button<'static> {
-    Button::new(RichText::new(label).color(PRIMARY))
-        .corner_radius(CornerRadius::same(4))
+    Button::new(RichText::new(label).color(PRIMARY)).corner_radius(CornerRadius::same(4))
 }
 
 pub fn danger(label: impl Into<String>) -> Button<'static> {

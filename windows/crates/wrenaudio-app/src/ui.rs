@@ -4,9 +4,9 @@ use std::{
 };
 
 use egui::{
-    Align, Button, Color32, ColorImage, ComboBox, Context, CornerRadius, Frame, Grid, Id, Label,
-    Layout, Margin, Modal, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions,
-    TopBottomPanel, Ui, ViewportCommand, vec2,
+    vec2, Align, Button, Color32, ColorImage, ComboBox, Context, CornerRadius, Frame, Grid, Id,
+    Label, Layout, Margin, Modal, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, TopBottomPanel, Ui, ViewportCommand,
 };
 use qrcode::{Color, QrCode};
 use tokio::sync::{mpsc, watch};
@@ -17,9 +17,9 @@ use wrenaudio_net::{
 use wrenaudio_protocol::{CodecPreset, PairingUri};
 
 use crate::{
-    ConsoleActivationListener, ConsoleWindow, autostart,
-    theme,
+    autostart, theme,
     tray::{ConsoleTray as TrayController, TrayAction},
+    ConsoleActivationListener, ConsoleWindow,
 };
 
 const DISABLED: &str = "";
@@ -73,11 +73,17 @@ impl WrenUiApp {
         theme::install(ctx);
         let (autostart, local_error) = match autostart::enabled() {
             Ok(enabled) => (enabled, None),
-            Err(err) => (false, Some(format!("Could not check Windows startup: {err}"))),
+            Err(err) => (
+                false,
+                Some(format!("Could not check Windows startup: {err}")),
+            ),
         };
         let (tray, local_error) = match TrayController::new(window, autostart) {
             Ok(tray) => (Some(tray), local_error),
-            Err(err) => (None, Some(format!("Could not start the system tray: {err}"))),
+            Err(err) => (
+                None,
+                Some(format!("Could not start the system tray: {err}")),
+            ),
         };
         let hidden = minimized && tray.is_some();
         if minimized {
@@ -104,7 +110,9 @@ impl WrenUiApp {
     fn send(&mut self, command: AppCommand) {
         self.local_error = match &self.commands {
             Some(commands) => commands.try_send(command).err().map(|err| match err {
-                mpsc::error::TrySendError::Full(_) => "The audio service is busy. Try again.".into(),
+                mpsc::error::TrySendError::Full(_) => {
+                    "The audio service is busy. Try again.".into()
+                }
                 mpsc::error::TrySendError::Closed(_) => "The audio service is offline.".into(),
             }),
             None => Some("The audio service is offline.".into()),
@@ -175,7 +183,11 @@ impl WrenUiApp {
 
     fn navigation(&mut self, ctx: &Context, pairing_open: bool) {
         let pair = TopBottomPanel::top("console_navigation")
-            .frame(Frame::new().fill(theme::SURFACE).inner_margin(Margin::symmetric(14, 6)))
+            .frame(
+                Frame::new()
+                    .fill(theme::SURFACE)
+                    .inner_margin(Margin::symmetric(14, 6)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -213,10 +225,14 @@ impl WrenUiApp {
                         ui.add_enabled(
                             self.commands.is_some() && !pairing_open,
                             theme::primary("Pair phone"),
-                        ).clicked()
-                    }).inner
-                }).inner
-            }).inner;
+                        )
+                        .clicked()
+                    })
+                    .inner
+                })
+                .inner
+            })
+            .inner;
         if pair {
             self.send(AppCommand::StartPairing);
         }
@@ -233,7 +249,11 @@ impl WrenUiApp {
                         ui.label(theme::secondary(presence.description()));
                         ui.horizontal_wrapped(|ui| {
                             if let Some(pct) = state.phone_battery_pct {
-                                let charging = if state.phone_charging { " · Charging" } else { "" };
+                                let charging = if state.phone_charging {
+                                    " · Charging"
+                                } else {
+                                    ""
+                                };
                                 metric_tag(ui, format!("Battery {pct}%{charging}"));
                             }
                             if let Some(route) = &state.phone_route {
@@ -278,9 +298,19 @@ impl WrenUiApp {
                 };
                 stream_header(ui, "Microphone", status);
                 let capture = mic_monitor.or(mic_render);
-                endpoint_caption(ui, capture, false, if mic_disabled { "Disabled" } else { "No input selected" });
+                endpoint_caption(
+                    ui,
+                    capture,
+                    false,
+                    if mic_disabled {
+                        "Disabled"
+                    } else {
+                        "No input selected"
+                    },
+                );
                 level_bar(ui, self.peaks[0], theme::AMBER);
-                let mode = override_control(ui, &state.config.mic_override, controls && !mic_disabled);
+                let mode =
+                    override_control(ui, &state.config.mic_override, controls && !mic_disabled);
                 let (text, color) = if capture.is_some_and(|endpoint| endpoint.is_default) {
                     ("Windows Default Mic", theme::GREEN)
                 } else if has_virtual_cable(state) {
@@ -291,9 +321,11 @@ impl WrenUiApp {
                 ui.add_sized(
                     [ui.available_width(), 28.0],
                     Label::new(RichText::new(text).size(10.5).color(color)).truncate(),
-                ).on_hover_text(text);
+                )
+                .on_hover_text(text);
                 mode
-            }).inner;
+            })
+            .inner;
             let (speaker, test) = theme::card(&mut cols[1], |ui| {
                 let status = if speaker_disabled {
                     ("Disabled", theme::SECONDARY, theme::SUBTLE)
@@ -306,21 +338,39 @@ impl WrenUiApp {
                 };
                 stream_header(ui, "Speaker", status);
                 endpoint_caption(
-                    ui, speaker_loopback.or(speaker_source),
+                    ui,
+                    speaker_loopback.or(speaker_source),
                     state.config.speaker_render_endpoint_id.is_none()
                         && state.config.speaker_capture_endpoint_id.is_none(),
-                    if speaker_disabled { "Disabled" } else { "No output selected" },
+                    if speaker_disabled {
+                        "Disabled"
+                    } else {
+                        "No output selected"
+                    },
                 );
                 level_bar(ui, self.peaks[1], theme::GREEN);
-                let mode = override_control(ui, &state.config.speaker_override, controls && !speaker_disabled);
-                let test = ui.add_enabled(
-                    controls && !speaker_disabled && !state.testing_speaker
-                        && matches!(state.connection, ConnectionStatus::Connected { .. }),
-                    theme::secondary_button(if state.testing_speaker { "Playing tone…" } else { "Test sound" })
+                let mode = override_control(
+                    ui,
+                    &state.config.speaker_override,
+                    controls && !speaker_disabled,
+                );
+                let test = ui
+                    .add_enabled(
+                        controls
+                            && !speaker_disabled
+                            && !state.testing_speaker
+                            && matches!(state.connection, ConnectionStatus::Connected { .. }),
+                        theme::secondary_button(if state.testing_speaker {
+                            "Playing tone…"
+                        } else {
+                            "Test sound"
+                        })
                         .min_size(vec2(ui.available_width(), 28.0)),
-                ).clicked();
+                    )
+                    .clicked();
                 (mode, test)
-            }).inner;
+            })
+            .inner;
             if let Some(mode) = mic {
                 self.send(AppCommand::SetMicOverride(mode));
             }
@@ -335,17 +385,24 @@ impl WrenUiApp {
         let auto = theme::card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Automatic routing").strong());
-                sample_rate_tag(ui, [mic_render, mic_monitor, speaker_source, speaker_loopback]);
+                sample_rate_tag(
+                    ui,
+                    [mic_render, mic_monitor, speaker_source, speaker_loopback],
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.warning(state).is_some() {
                         theme::tag(ui, "Check routing", theme::AMBER, theme::AMBER_BG);
                         false
                     } else {
-                        ui.add_enabled(controls, theme::secondary_button("Auto-Configure")).clicked()
+                        ui.add_enabled(controls, theme::secondary_button("Auto-Configure"))
+                            .clicked()
                     }
-                }).inner
-            }).inner
-        }).inner;
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner;
         if auto {
             self.send(AppCommand::AutoConfigure);
         }
@@ -359,14 +416,23 @@ impl WrenUiApp {
         let mut config = state.config.clone();
         let resolved = state.resolved_audio_endpoints(&config);
         let automatic = [
-            &config.mic_render_endpoint_id, &config.mic_capture_endpoint_id,
-            &config.speaker_render_endpoint_id, &config.speaker_capture_endpoint_id,
-        ].into_iter().all(Option::is_none);
+            &config.mic_render_endpoint_id,
+            &config.mic_capture_endpoint_id,
+            &config.speaker_render_endpoint_id,
+            &config.speaker_capture_endpoint_id,
+        ]
+        .into_iter()
+        .all(Option::is_none);
 
         theme::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Audio endpoints").size(15.0).strong());
-                theme::tag(ui, if automatic { "Automatic" } else { "Custom" }, theme::ACCENT, theme::ACCENT_BG);
+                theme::tag(
+                    ui,
+                    if automatic { "Automatic" } else { "Custom" },
+                    theme::ACCENT,
+                    theme::ACCENT_BG,
+                );
                 sample_rate_tag(ui, resolved);
             });
             let [mic_render, mic_monitor, speaker_source, speaker_loopback] = resolved;
@@ -380,33 +446,54 @@ impl WrenUiApp {
             };
             let speaker_badge = if speaker_disabled(&config) {
                 "Disabled"
-            } else if config.speaker_render_endpoint_id.is_none() && config.speaker_capture_endpoint_id.is_none() {
+            } else if config.speaker_render_endpoint_id.is_none()
+                && config.speaker_capture_endpoint_id.is_none()
+            {
                 "Following Windows output"
             } else {
                 "Selected output"
             };
             route_row(ui, "Mic to PC", mic, mic_badge);
-            route_row(ui, "PC Audio to Phone", speaker_loopback.or(speaker_source), speaker_badge);
+            route_row(
+                ui,
+                "PC Audio to Phone",
+                speaker_loopback.or(speaker_source),
+                speaker_badge,
+            );
             ui.horizontal_wrapped(|ui| {
-                let auto = if automatic { theme::secondary_button("Auto-Configure") }
-                    else { theme::primary("Auto-Configure") };
+                let auto = if automatic {
+                    theme::secondary_button("Auto-Configure")
+                } else {
+                    theme::primary("Auto-Configure")
+                };
                 if ui.add_enabled(controls, auto).clicked() {
                     self.send(AppCommand::AutoConfigure);
                 }
                 if ui.add(theme::secondary_button("Windows Sound")).clicked() {
-                    match Command::new("explorer.exe").arg("ms-settings:sound").spawn() {
+                    match Command::new("explorer.exe")
+                        .arg("ms-settings:sound")
+                        .spawn()
+                    {
                         Ok(mut explorer) => {
                             let _ = std::thread::spawn(move || explorer.wait());
                             self.local_error = None;
                         }
-                        Err(err) => self.local_error = Some(format!("Could not open Windows Sound: {err}")),
+                        Err(err) => {
+                            self.local_error = Some(format!("Could not open Windows Sound: {err}"))
+                        }
                     }
                 }
-                if ui.add_enabled(controls, theme::secondary_button("Refresh")).clicked() {
+                if ui
+                    .add_enabled(controls, theme::secondary_button("Refresh"))
+                    .clicked()
+                {
                     self.send(AppCommand::RefreshEndpoints);
                 }
-                if !has_virtual_cable(state) && ui.add(theme::secondary_button("Get VB-Cable")).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://vb-audio.com/Cable/"));
+                if !has_virtual_cable(state)
+                    && ui.add(theme::secondary_button("Get VB-Cable")).clicked()
+                {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab("https://vb-audio.com/Cable/"));
                 }
             });
             if let Some(note) = self.warning(state) {
@@ -425,28 +512,51 @@ impl WrenUiApp {
                         auto.speaker_render_endpoint_id = None;
                         auto.speaker_capture_endpoint_id = None;
                         let automatic = state.resolved_audio_endpoints(&auto);
-                        Grid::new("manual_audio_devices").num_columns(2).show(ui, |ui| {
-                            let mut changed = endpoint_picker(
-                                ui, "Virtual Mic Input", &mut config.mic_render_endpoint_id,
-                                &state.endpoints, EndpointFlow::Render, automatic[0],
-                            );
-                            changed |= endpoint_picker(
-                                ui, "Mic Activity Monitor", &mut config.mic_capture_endpoint_id,
-                                &state.endpoints, EndpointFlow::Capture, automatic[1],
-                            );
-                            changed |= endpoint_picker(
-                                ui, "PC Audio Source", &mut config.speaker_render_endpoint_id,
-                                &state.endpoints, EndpointFlow::Render, automatic[2],
-                            );
-                            changed |= endpoint_picker(
-                                ui, "Loopback Capture", &mut config.speaker_capture_endpoint_id,
-                                &state.endpoints, EndpointFlow::Capture, automatic[3],
-                            );
-                            changed
-                        }).inner
-                    }).inner
-                }).body_returned.unwrap_or(false)
-        }).inner;
+                        Grid::new("manual_audio_devices")
+                            .num_columns(2)
+                            .show(ui, |ui| {
+                                let mut changed = endpoint_picker(
+                                    ui,
+                                    "Virtual Mic Input",
+                                    &mut config.mic_render_endpoint_id,
+                                    &state.endpoints,
+                                    EndpointFlow::Render,
+                                    automatic[0],
+                                );
+                                changed |= endpoint_picker(
+                                    ui,
+                                    "Mic Activity Monitor",
+                                    &mut config.mic_capture_endpoint_id,
+                                    &state.endpoints,
+                                    EndpointFlow::Capture,
+                                    automatic[1],
+                                );
+                                changed |= endpoint_picker(
+                                    ui,
+                                    "PC Audio Source",
+                                    &mut config.speaker_render_endpoint_id,
+                                    &state.endpoints,
+                                    EndpointFlow::Render,
+                                    automatic[2],
+                                );
+                                changed |= endpoint_picker(
+                                    ui,
+                                    "Loopback Capture",
+                                    &mut config.speaker_capture_endpoint_id,
+                                    &state.endpoints,
+                                    EndpointFlow::Capture,
+                                    automatic[3],
+                                );
+                                changed
+                            })
+                            .inner
+                    })
+                    .inner
+                })
+                .body_returned
+                .unwrap_or(false)
+        })
+        .inner;
         if changed {
             self.send(AppCommand::ApplyConfig(Box::new(config)));
         }
@@ -479,18 +589,33 @@ impl WrenUiApp {
         }).inner;
         let (power_changed, startup) = theme::card(ui, |ui| {
             card_title(ui, "Startup and power");
-            let changed = ui.add_enabled_ui(controls, |ui| {
-                let mic = ui.add(egui::Slider::new(&mut config.mic_idle_timeout_ms, 0..=10_000)
-                    .suffix(" ms").text("Mic Auto-Sleep")).changed();
-                let speaker = ui.add(egui::Slider::new(&mut config.speaker_idle_timeout_ms, 0..=15_000)
-                    .suffix(" ms").text("Speaker Auto-Sleep")).changed();
-                let sync = ui.checkbox(&mut config.sync_speaker_volume, "Sync PC Volume to Phone").changed();
-                mic || speaker || sync
-            }).inner;
+            let changed = ui
+                .add_enabled_ui(controls, |ui| {
+                    let mic = ui
+                        .add(
+                            egui::Slider::new(&mut config.mic_idle_timeout_ms, 0..=10_000)
+                                .suffix(" ms")
+                                .text("Mic Auto-Sleep"),
+                        )
+                        .changed();
+                    let speaker = ui
+                        .add(
+                            egui::Slider::new(&mut config.speaker_idle_timeout_ms, 0..=15_000)
+                                .suffix(" ms")
+                                .text("Speaker Auto-Sleep"),
+                        )
+                        .changed();
+                    let sync = ui
+                        .checkbox(&mut config.sync_speaker_volume, "Sync PC Volume to Phone")
+                        .changed();
+                    mic || speaker || sync
+                })
+                .inner;
             let mut autostart = self.autostart;
             let startup = ui.checkbox(&mut autostart, "Start with Windows").changed();
             (changed, startup.then_some(autostart))
-        }).inner;
+        })
+        .inner;
         if audio_changed || power_changed {
             self.send(AppCommand::ApplyConfig(Box::new(config)));
         }
@@ -503,20 +628,28 @@ impl WrenUiApp {
             card_title(ui, "Paired phones");
             if state.config.paired_phones.is_empty() {
                 ui.label(theme::secondary("No phones paired yet"));
-                return ui.add_enabled(controls, theme::secondary_button("Pair phone"))
-                    .clicked().then_some(AppCommand::StartPairing);
+                return ui
+                    .add_enabled(controls, theme::secondary_button("Pair phone"))
+                    .clicked()
+                    .then_some(AppCommand::StartPairing);
             }
             let mut action = None;
             for phone in &state.config.paired_phones {
                 ui.push_id(&phone.id, |ui| {
                     ui.horizontal(|ui| {
                         let name_width = (ui.available_width() - 96.0).max(0.0);
-                        let _ = ui.vertical(|ui| {
-                            ui.set_max_width(name_width);
-                            ui.add(Label::new(RichText::new(phone.name.as_str()).strong()).truncate());
-                            let short_id: String = phone.id.chars().take(14).collect();
-                            metric_tag(ui, short_id);
-                        }).response.on_hover_text(phone.id.as_str());
+                        let _ = ui
+                            .vertical(|ui| {
+                                ui.set_max_width(name_width);
+                                ui.add(
+                                    Label::new(RichText::new(phone.name.as_str()).strong())
+                                        .truncate(),
+                                );
+                                let short_id: String = phone.id.chars().take(14).collect();
+                                metric_tag(ui, short_id);
+                            })
+                            .response
+                            .on_hover_text(phone.id.as_str());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.add_enabled(controls, theme::danger("Remove")).clicked() {
                                 action = Some(AppCommand::Revoke(phone.id.clone()));
@@ -526,7 +659,8 @@ impl WrenUiApp {
                 });
             }
             action
-        }).inner;
+        })
+        .inner;
         if let Some(action) = action {
             self.send(action);
         }
@@ -536,32 +670,48 @@ impl WrenUiApp {
     }
 
     fn pairing_modal(&mut self, ctx: &Context, pairing: &PairingStatus) {
-        if self.pairing_art.as_ref().is_none_or(|art| art.uri != pairing.uri) {
+        if self
+            .pairing_art
+            .as_ref()
+            .is_none_or(|art| art.uri != pairing.uri)
+        {
             self.pairing_art = Some(PairingArt::new(ctx, pairing));
         }
-        let Some(art) = &mut self.pairing_art else { return };
+        let Some(art) = &mut self.pairing_art else {
+            return;
+        };
         let (remaining, fraction) = art.countdown(pairing.remaining_seconds);
-        let pin = pairing.pin.chars().map(|digit| digit.to_string()).collect::<Vec<_>>().join(" ");
+        let pin = pairing
+            .pin
+            .chars()
+            .map(|digit| digit.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
         let controls = self.commands.is_some();
         let modal = Modal::new(Id::new("wren_pairing_modal"))
             .backdrop_color(Color32::from_black_alpha(170))
-            .frame(Frame::new()
-                .fill(theme::SURFACE_ELEVATED)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(22)))
+            .frame(
+                Frame::new()
+                    .fill(theme::SURFACE_ELEVATED)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(22)),
+            )
             .show(ctx, |ui| {
                 ui.set_width(272.0);
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new("Pair phone").size(19.0).strong());
                     ui.label(theme::secondary("Scan with WrenAudio on your phone."));
                     if let Some(texture) = &art.qr {
-                        Frame::new().corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::same(14)).fill(Color32::WHITE)
+                        Frame::new()
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::same(14))
+                            .fill(Color32::WHITE)
                             .show(ui, |ui| {
                                 let modules = texture.size()[0] as f32;
                                 let scale = ui.ctx().pixels_per_point();
-                                let side = (216.0 * scale / modules).floor().max(1.0) * modules / scale;
+                                let side =
+                                    (216.0 * scale / modules).floor().max(1.0) * modules / scale;
                                 ui.image((texture.id(), vec2(side, side)));
                             });
                     } else {
@@ -571,10 +721,20 @@ impl WrenUiApp {
                     if let Some(address) = &art.address {
                         metric_tag(ui, address);
                     }
-                    ui.add(egui::ProgressBar::new(fraction).fill(theme::ACCENT).desired_width(232.0));
-                    ui.label(theme::secondary(format!("Expires in {remaining}s")).monospace().size(11.0));
-                    ui.add_enabled(controls, theme::secondary_button("Cancel")).clicked()
-                }).inner
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .fill(theme::ACCENT)
+                            .desired_width(232.0),
+                    );
+                    ui.label(
+                        theme::secondary(format!("Expires in {remaining}s"))
+                            .monospace()
+                            .size(11.0),
+                    );
+                    ui.add_enabled(controls, theme::secondary_button("Cancel"))
+                        .clicked()
+                })
+                .inner
             });
         if modal.inner || (controls && modal.should_close()) {
             self.send(AppCommand::CancelPairing);
@@ -590,7 +750,8 @@ impl eframe::App for WrenUiApp {
         );
         self.handle_tray(ctx, &state);
         if ctx.input(|input| input.viewport().close_requested())
-            && !self.quitting && self.tray.is_some()
+            && !self.quitting
+            && self.tray.is_some()
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -602,7 +763,11 @@ impl eframe::App for WrenUiApp {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
-        for (peak, level) in self.peaks.iter_mut().zip([state.mic_level, state.speaker_level]) {
+        for (peak, level) in self
+            .peaks
+            .iter_mut()
+            .zip([state.mic_level, state.speaker_level])
+        {
             *peak = (*peak * (-5.0 * dt).exp()).max(level.clamp(0.0, 1.0));
         }
 
@@ -617,19 +782,23 @@ impl eframe::App for WrenUiApp {
 
         let presence = Presence::from_snapshot(&state);
         self.navigation(ctx, state.pairing.is_some());
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::CANVAS)).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt(self.page)
-                .auto_shrink([false, false]).show(ui, |ui| {
-                Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
-                    page_heading(ui, self.page, presence);
-                    match self.page {
-                        ConsolePage::Overview => self.overview(ui, &state, presence),
-                        ConsolePage::Routing => self.routing(ui, &state),
-                        ConsolePage::Settings => self.settings(ui, &state),
-                    }
-                });
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(theme::CANVAS))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+                            page_heading(ui, self.page, presence);
+                            match self.page {
+                                ConsolePage::Overview => self.overview(ui, &state, presence),
+                                ConsolePage::Routing => self.routing(ui, &state),
+                                ConsolePage::Settings => self.settings(ui, &state),
+                            }
+                        });
+                    });
             });
-        });
         if let Some(pairing) = &state.pairing {
             self.pairing_modal(ctx, pairing);
         }
@@ -652,9 +821,13 @@ impl Presence {
             ConnectionStatus::Offline => Self::Offline,
             ConnectionStatus::Listening => Self::Standby,
             ConnectionStatus::Connected { .. } => {
-                let mic_muted = state.phone_privacy_muted || matches!(state.config.mic_override, OverrideMode::Muted);
+                let mic_muted = state.phone_privacy_muted
+                    || matches!(state.config.mic_override, OverrideMode::Muted);
                 let speaker_muted = matches!(state.config.speaker_override, OverrideMode::Muted);
-                match (state.mic_active && !mic_muted, state.speaker_active && !speaker_muted) {
+                match (
+                    state.mic_active && !mic_muted,
+                    state.speaker_active && !speaker_muted,
+                ) {
                     (true, true) => Self::Duplex,
                     (true, false) => Self::Mic,
                     (false, true) => Self::Speaker,
@@ -731,28 +904,47 @@ fn phone_mark(ui: &mut Ui, presence: Presence) {
 fn stream_header(ui: &mut Ui, title: &str, (status, fg, bg): (&str, Color32, Color32)) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(title).strong());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| theme::tag(ui, status, fg, bg));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            theme::tag(ui, status, fg, bg)
+        });
     });
 }
 
 fn short_device_name(name: &str) -> String {
     let mut chars = name.chars();
     let short: String = chars.by_ref().take(27).collect();
-    if chars.next().is_some() { format!("{short}…") } else { short }
+    if chars.next().is_some() {
+        format!("{short}…")
+    } else {
+        short
+    }
 }
 
-fn endpoint_caption(ui: &mut Ui, endpoint: Option<&AudioEndpointInfo>, automatic: bool, fallback: &str) {
-    let label = endpoint.map_or_else(|| fallback.to_owned(), |endpoint| {
-        let name = short_device_name(&endpoint.name);
-        if automatic { format!("Auto · {name}") } else { name }
-    });
+fn endpoint_caption(
+    ui: &mut Ui,
+    endpoint: Option<&AudioEndpointInfo>,
+    automatic: bool,
+    fallback: &str,
+) {
+    let label = endpoint.map_or_else(
+        || fallback.to_owned(),
+        |endpoint| {
+            let name = short_device_name(&endpoint.name);
+            if automatic {
+                format!("Auto · {name}")
+            } else {
+                name
+            }
+        },
+    );
     ui.add(Label::new(theme::secondary(label).size(11.0)).truncate())
         .on_hover_text(endpoint.map_or(fallback, |endpoint| endpoint.name.as_str()));
 }
 
 fn level_bar(ui: &mut Ui, level: f32, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(3), theme::SUBTLE);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(3), theme::SUBTLE);
     if level > 0.0 {
         let fill = Rect::from_min_size(rect.min, vec2(rect.width() * level, rect.height()));
         ui.painter().rect_filled(fill, CornerRadius::same(3), color);
@@ -777,15 +969,18 @@ fn override_control(ui: &mut Ui, current: &OverrideMode, enabled: bool) -> Optio
                 (theme::PRIMARY, theme::SUBTLE, theme::BORDER)
             };
             let button = egui::Button::new(RichText::new(label).size(11.0).color(fg))
-                .fill(bg).stroke(Stroke::new(1.0_f32, edge))
-                .corner_radius(CornerRadius::same(4)).min_size(vec2(width, 25.0))
+                .fill(bg)
+                .stroke(Stroke::new(1.0_f32, edge))
+                .corner_radius(CornerRadius::same(4))
+                .min_size(vec2(width, 25.0))
                 .selected(selected);
             if ui.add_enabled(enabled, button).on_hover_text(tip).clicked() && !selected {
                 change = Some(mode);
             }
         }
         change
-    }).inner
+    })
+    .inner
 }
 
 fn disabled(endpoint_id: &Option<String>) -> bool {
@@ -797,11 +992,18 @@ fn speaker_disabled(config: &AppConfig) -> bool {
 }
 
 fn has_virtual_cable(state: &RuntimeSnapshot) -> bool {
-    state.endpoints.iter().any(|endpoint| endpoint.is_virtual_hint)
+    state
+        .endpoints
+        .iter()
+        .any(|endpoint| endpoint.is_virtual_hint)
 }
 
 fn sample_rate_tag(ui: &mut Ui, endpoints: [Option<&AudioEndpointInfo>; 4]) {
-    if endpoints.iter().flatten().any(|device| device.sample_rate != 48_000) {
+    if endpoints
+        .iter()
+        .flatten()
+        .any(|device| device.sample_rate != 48_000)
+    {
         theme::tag(ui, "Resampling", theme::AMBER, theme::AMBER_BG);
     } else if endpoints.iter().any(Option::is_some) {
         theme::tag(ui, "48 kHz ready", theme::GREEN, theme::GREEN_BG);
@@ -811,9 +1013,13 @@ fn sample_rate_tag(ui: &mut Ui, endpoints: [Option<&AudioEndpointInfo>; 4]) {
 }
 
 fn notice(ui: &mut Ui, note: &str) {
-    Frame::new().fill(theme::AMBER_BG).inner_margin(Margin::symmetric(10, 6))
+    Frame::new()
+        .fill(theme::AMBER_BG)
+        .inner_margin(Margin::symmetric(10, 6))
         .corner_radius(CornerRadius::same(4))
-        .show(ui, |ui| ui.label(RichText::new(note).size(11.5).color(theme::AMBER)));
+        .show(ui, |ui| {
+            ui.label(RichText::new(note).size(11.5).color(theme::AMBER))
+        });
 }
 
 fn card_title(ui: &mut Ui, label: &str) {
@@ -822,9 +1028,18 @@ fn card_title(ui: &mut Ui, label: &str) {
 }
 
 fn metric_tag(ui: &mut Ui, text: impl Into<String>) {
-    Frame::new().fill(theme::SUBTLE).inner_margin(Margin::symmetric(8, 3))
+    Frame::new()
+        .fill(theme::SUBTLE)
+        .inner_margin(Margin::symmetric(8, 3))
         .corner_radius(CornerRadius::same(4))
-        .show(ui, |ui| ui.label(RichText::new(text).monospace().size(11.0).color(theme::SECONDARY)));
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::SECONDARY),
+            )
+        });
 }
 
 fn route_row(ui: &mut Ui, label: &str, device: Option<&AudioEndpointInfo>, badge: &str) {
@@ -850,28 +1065,40 @@ fn endpoint_picker(
     automatic: Option<&AudioEndpointInfo>,
 ) -> bool {
     ui.label(label);
-    let auto_label = automatic.map_or_else(|| "Auto".to_owned(), |endpoint| {
-        format!("Auto: {}", short_device_name(&endpoint.name))
-    });
+    let auto_label = automatic.map_or_else(
+        || "Auto".to_owned(),
+        |endpoint| format!("Auto: {}", short_device_name(&endpoint.name)),
+    );
     let selected_text = match selected.as_deref() {
         None => auto_label.clone(),
         Some(DISABLED) => "Disabled".to_owned(),
-        Some(id) => endpoints.iter().find(|endpoint| endpoint.id == id)
-            .map_or_else(|| "Unavailable device".to_owned(), |endpoint| short_device_name(&endpoint.name)),
+        Some(id) => endpoints
+            .iter()
+            .find(|endpoint| endpoint.id == id)
+            .map_or_else(
+                || "Unavailable device".to_owned(),
+                |endpoint| short_device_name(&endpoint.name),
+            ),
     };
-    let changed = ComboBox::from_id_salt(label).selected_text(selected_text).width(185.0)
+    let changed = ComboBox::from_id_salt(label)
+        .selected_text(selected_text)
+        .width(185.0)
         .show_ui(ui, |ui| {
             let mut changed = ui.selectable_value(selected, None, auto_label).changed();
-            changed |= ui.selectable_value(selected, Some(DISABLED.into()), "Disabled").changed();
+            changed |= ui
+                .selectable_value(selected, Some(DISABLED.into()), "Disabled")
+                .changed();
             for endpoint in endpoints.iter().filter(|endpoint| {
                 std::mem::discriminant(&endpoint.flow) == std::mem::discriminant(&flow)
             }) {
-                changed |= ui.selectable_value(
-                    selected, Some(endpoint.id.clone()), endpoint.name.as_str(),
-                ).changed();
+                changed |= ui
+                    .selectable_value(selected, Some(endpoint.id.clone()), endpoint.name.as_str())
+                    .changed();
             }
             changed
-        }).inner.unwrap_or(false);
+        })
+        .inner
+        .unwrap_or(false);
     ui.end_row();
     changed
 }
@@ -880,10 +1107,22 @@ fn telemetry(ui: &mut Ui, state: &RuntimeSnapshot) {
     theme::card(ui, |ui| {
         card_title(ui, "Live Signal Telemetry");
         let connected = matches!(state.connection, ConnectionStatus::Connected { .. });
-        let rtt = state.rtt_ms.filter(|_| connected).map_or_else(|| "—".to_owned(), |n| format!("{n:.0} ms"));
-        let jitter = if connected { format!("{:.1} ms", state.jitter_ms) } else { "—".to_owned() };
-        let loss = if connected { format!("{:.1}%", state.loss_pct) } else { "—".to_owned() };
-        let bitrate = if connected && (state.mic_active || state.speaker_active)
+        let rtt = state
+            .rtt_ms
+            .filter(|_| connected)
+            .map_or_else(|| "—".to_owned(), |n| format!("{n:.0} ms"));
+        let jitter = if connected {
+            format!("{:.1} ms", state.jitter_ms)
+        } else {
+            "—".to_owned()
+        };
+        let loss = if connected {
+            format!("{:.1}%", state.loss_pct)
+        } else {
+            "—".to_owned()
+        };
+        let bitrate = if connected
+            && (state.mic_active || state.speaker_active)
             && matches!(state.config.codec_preset, CodecPreset::RawPcm5ms)
         {
             "768 kb/s"
@@ -892,13 +1131,19 @@ fn telemetry(ui: &mut Ui, state: &RuntimeSnapshot) {
         };
         ui.columns(4, |columns| {
             for (col, (label, value)) in columns.iter_mut().zip([
-                ("RTT", rtt.as_str()), ("Jitter", jitter.as_str()),
-                ("Loss", loss.as_str()), ("Bitrate", bitrate),
+                ("RTT", rtt.as_str()),
+                ("Jitter", jitter.as_str()),
+                ("Loss", loss.as_str()),
+                ("Bitrate", bitrate),
             ]) {
                 col.label(theme::section_label(label));
-                let response = col.add(Label::new(RichText::new(value).monospace().strong().size(13.0)).truncate());
+                let response = col.add(
+                    Label::new(RichText::new(value).monospace().strong().size(13.0)).truncate(),
+                );
                 if label == "Bitrate" {
-                    let _ = response.on_hover_text("Nominal PCM payload per channel; measured bitrate is unavailable.");
+                    let _ = response.on_hover_text(
+                        "Nominal PCM payload per channel; measured bitrate is unavailable.",
+                    );
                 }
             }
         });
@@ -919,7 +1164,10 @@ impl PairingArt {
         Self {
             uri: pairing.uri.clone(),
             qr: make_qr(ctx, &pairing.uri),
-            address: pairing.uri.parse::<PairingUri>().ok()
+            address: pairing
+                .uri
+                .parse::<PairingUri>()
+                .ok()
                 .map(|uri| std::net::SocketAddr::new(uri.ip, uri.port).to_string()),
             observed_seconds: pairing.remaining_seconds,
             total_seconds: pairing.remaining_seconds.max(1),
@@ -933,8 +1181,12 @@ impl PairingArt {
             self.total_seconds = self.total_seconds.max(remaining_seconds);
             self.observed_at = Instant::now();
         }
-        let remaining = (remaining_seconds as f32 - self.observed_at.elapsed().as_secs_f32()).max(0.0);
-        (remaining.ceil() as u64, (remaining / self.total_seconds as f32).clamp(0.0, 1.0))
+        let remaining =
+            (remaining_seconds as f32 - self.observed_at.elapsed().as_secs_f32()).max(0.0);
+        (
+            remaining.ceil() as u64,
+            (remaining / self.total_seconds as f32).clamp(0.0, 1.0),
+        )
     }
 }
 

@@ -22,7 +22,10 @@ pub fn create_codec(preset: CodecPreset, channels: u8) -> Result<Box<dyn AudioCo
     if preset != CodecPreset::RawPcm5ms {
         return Ok(Box::new(OpusCodec::new(preset, channels)?));
     }
-    Ok(Box::new(RawPcmCodec::new(preset.frame_samples(), channels)?))
+    Ok(Box::new(RawPcmCodec::new(
+        preset.frame_samples(),
+        channels,
+    )?))
 }
 
 pub struct RawPcmCodec {
@@ -35,15 +38,24 @@ pub struct RawPcmCodec {
 impl RawPcmCodec {
     pub fn new(frame_samples: u16, channels: u8) -> Result<Self, AudioError> {
         if !matches!(frame_samples, 240 | 480) || !matches!(channels, 1 | 2) {
-            return Err(AudioError::InvalidFormat("expected 5/10 ms and mono/stereo".into()));
+            return Err(AudioError::InvalidFormat(
+                "expected 5/10 ms and mono/stereo".into(),
+            ));
         }
         let samples = usize::from(frame_samples) * usize::from(channels);
-        Ok(Self { samples, last: vec![0; samples], channels: usize::from(channels), lost_frames: 3 })
+        Ok(Self {
+            samples,
+            last: vec![0; samples],
+            channels: usize::from(channels),
+            lost_frames: 3,
+        })
     }
 
     fn check_size(&self, actual: usize, expected: usize) -> Result<(), AudioError> {
         if actual != expected {
-            return Err(AudioError::Codec(format!("expected {expected} items, got {actual}")));
+            return Err(AudioError::Codec(format!(
+                "expected {expected} items, got {actual}"
+            )));
         }
         Ok(())
     }
@@ -76,14 +88,21 @@ impl AudioCodec for RawPcmCodec {
         for i in 0..frames {
             let t = (self.lost_frames * frames + i) as f32 / (3 * frames - 1) as f32;
             let fade = 0.5 * (1.0 + (std::f32::consts::PI * t).cos());
-            pcm.extend(tail.iter().map(|&sample| (f32::from(sample) * fade).round() as i16));
+            pcm.extend(
+                tail.iter()
+                    .map(|&sample| (f32::from(sample) * fade).round() as i16),
+            );
         }
         self.lost_frames += 1;
         Ok(pcm)
     }
 
-    fn is_raw_pcm(&self) -> bool { true }
-    fn preset(&self) -> CodecPreset { CodecPreset::RawPcm5ms }
+    fn is_raw_pcm(&self) -> bool {
+        true
+    }
+    fn preset(&self) -> CodecPreset {
+        CodecPreset::RawPcm5ms
+    }
 }
 
 pub struct OpusCodec {
@@ -98,34 +117,51 @@ impl OpusCodec {
         let layout = match channels {
             1 => Channels::Mono,
             2 => Channels::Stereo,
-            _ => return Err(AudioError::InvalidFormat("Opus requires mono or stereo".into())),
+            _ => {
+                return Err(AudioError::InvalidFormat(
+                    "Opus requires mono or stereo".into(),
+                ))
+            }
         };
         let voice = channels == 1;
         let (application, bitrate) = match preset {
             CodecPreset::Opus10ms if voice => (Application::Voip, 64_000),
             CodecPreset::Opus10ms => (Application::Audio, 128_000),
             CodecPreset::Opus5ms => (Application::LowDelay, if voice { 64_000 } else { 160_000 }),
-            CodecPreset::RawPcm5ms => return Err(AudioError::InvalidFormat("PCM is not an Opus preset".into())),
+            CodecPreset::RawPcm5ms => {
+                return Err(AudioError::InvalidFormat(
+                    "PCM is not an Opus preset".into(),
+                ))
+            }
         };
         let adapt = |e: opus2::Error| AudioError::Codec(e.to_string());
         let mut encoder = Encoder::new(48_000, layout, application).map_err(adapt)?;
         encoder.set_bitrate(Bitrate::Bits(bitrate)).map_err(adapt)?;
         if preset == CodecPreset::Opus10ms {
             encoder.set_inband_fec(true).map_err(adapt)?;
-            encoder.set_packet_loss_perc(if voice { 10 } else { 5 }).map_err(adapt)?;
+            encoder
+                .set_packet_loss_perc(if voice { 10 } else { 5 })
+                .map_err(adapt)?;
             if voice {
                 encoder.set_signal(Signal::Voice).map_err(adapt)?;
                 encoder.set_dtx(true).map_err(adapt)?;
             }
         }
         let decoder = Decoder::new(48_000, layout).map_err(adapt)?;
-        Ok(Self { encoder, decoder, preset, channels: usize::from(channels) })
+        Ok(Self {
+            encoder,
+            decoder,
+            preset,
+            channels: usize::from(channels),
+        })
     }
 
     fn decode(&mut self, packet: &[u8], fec: bool) -> Result<Vec<i16>, AudioError> {
         let expected = usize::from(self.preset.frame_samples());
         let mut pcm = vec![0; expected * self.channels];
-        let frames = self.decoder.decode(packet, &mut pcm, fec)
+        let frames = self
+            .decoder
+            .decode(packet, &mut pcm, fec)
             .map_err(|e| AudioError::Codec(e.to_string()))?;
         if frames != expected {
             return Err(AudioError::Codec("unexpected Opus frame duration".into()));
@@ -140,7 +176,9 @@ impl AudioCodec for OpusCodec {
             return Err(AudioError::Codec("unexpected Opus sample count".into()));
         }
         let mut out = vec![0; 1275];
-        let len = self.encoder.encode(pcm, &mut out)
+        let len = self
+            .encoder
+            .encode(pcm, &mut out)
             .map_err(|e| AudioError::Codec(e.to_string()))?;
         out.truncate(len);
         Ok(out)
@@ -153,15 +191,23 @@ impl AudioCodec for OpusCodec {
         self.decode(packet, false)
     }
 
-    fn decode_plc(&mut self) -> Result<Vec<i16>, AudioError> { self.decode(&[], false) }
+    fn decode_plc(&mut self) -> Result<Vec<i16>, AudioError> {
+        self.decode(&[], false)
+    }
     fn decode_fec(&mut self, next_packet: &[u8]) -> Result<Vec<i16>, AudioError> {
         if self.preset == CodecPreset::Opus10ms && !next_packet.is_empty() {
-            return self.decode(next_packet, true).or_else(|_| self.decode_plc());
+            return self
+                .decode(next_packet, true)
+                .or_else(|_| self.decode_plc());
         }
         self.decode_plc()
     }
-    fn is_raw_pcm(&self) -> bool { false }
-    fn preset(&self) -> CodecPreset { self.preset }
+    fn is_raw_pcm(&self) -> bool {
+        false
+    }
+    fn preset(&self) -> CodecPreset {
+        self.preset
+    }
 }
 
 #[cfg(test)]
@@ -187,13 +233,19 @@ mod tests {
 
     #[test]
     fn opus_round_trip_and_loss_recovery() {
-        for (preset, channels) in [(CodecPreset::Opus10ms, 1), (CodecPreset::Opus10ms, 2),
-            (CodecPreset::Opus5ms, 1), (CodecPreset::Opus5ms, 2)] {
+        for (preset, channels) in [
+            (CodecPreset::Opus10ms, 1),
+            (CodecPreset::Opus10ms, 2),
+            (CodecPreset::Opus5ms, 1),
+            (CodecPreset::Opus5ms, 2),
+        ] {
             let mut codec = create_codec(preset, channels).unwrap();
             assert!(!codec.is_raw_pcm());
             assert_eq!(codec.preset(), preset);
             let samples = usize::from(preset.frame_samples()) * usize::from(channels);
-            let pcm: Vec<i16> = (0..samples).map(|i| (10_000.0 * (i as f32 * 0.08).sin()) as i16).collect();
+            let pcm: Vec<i16> = (0..samples)
+                .map(|i| (10_000.0 * (i as f32 * 0.08).sin()) as i16)
+                .collect();
             let first = codec.encode_i16(&pcm).unwrap();
             let decoded = codec.decode_i16(&first).unwrap();
             assert_eq!(decoded.len(), samples);
