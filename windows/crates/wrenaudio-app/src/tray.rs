@@ -1,5 +1,5 @@
-use crate::theme;
-use egui::{Color32, Context};
+use crate::{ConsoleWindow, theme};
+use egui::Color32;
 use std::{error::Error, sync::mpsc};
 use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu},
@@ -76,7 +76,7 @@ pub struct ConsoleTray {
 }
 
 impl ConsoleTray {
-    pub fn new(ctx: &Context, autostart_enabled: bool) -> Result<Self, Box<dyn Error>> {
+    pub fn new(window: ConsoleWindow, autostart_enabled: bool) -> Result<Self, Box<dyn Error>> {
         let menu = Menu::new();
         let open = MenuItem::new("Open Console", true, None);
         let mic_menu = Submenu::new("Mic", true);
@@ -98,27 +98,18 @@ impl ConsoleTray {
 
         let state = TrayState::Offline;
         let icon = TrayIconBuilder::new().with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
             .with_tooltip("WrenAudio - Offline").with_icon(state.icon()?).build()?;
         let (send, actions) = mpsc::channel();
         let menu_tx = send.clone();
-        let menu_ctx = ctx.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            if let Some((_, action)) = ids.iter().find(|(id, _)| *id == event.id) {
-                let _ = menu_tx.send(*action);
-                if matches!(action, TrayAction::Open | TrayAction::Pair) {
-                    menu_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                }
-                menu_ctx.request_repaint();
-            }
+            dispatch_menu(&ids, &menu_tx, window, event);
         }));
-        let icon_ctx = ctx.clone();
         TrayIconEvent::set_event_handler(Some(move |event| {
             if matches!(event, TrayIconEvent::Click {
                 button: MouseButton::Left, button_state: MouseButtonState::Up, ..
             }) {
-                let _ = send.send(TrayAction::Open);
-                icon_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                icon_ctx.request_repaint();
+                dispatch(&send, window, TrayAction::Open);
             }
         }));
         Ok(Self { icon, actions, mic, speaker, autostart, state })
@@ -140,6 +131,23 @@ impl ConsoleTray {
             }
         }
         if self.autostart.is_checked() != autostart { self.autostart.set_checked(autostart); }
+    }
+}
+
+fn dispatch_menu(
+    items: &[(MenuId, TrayAction)],
+    send: &mpsc::Sender<TrayAction>,
+    window: ConsoleWindow,
+    event: MenuEvent,
+) {
+    if let Some((_, action)) = items.iter().find(|(id, _)| *id == event.id) {
+        dispatch(send, window, *action);
+    }
+}
+
+fn dispatch(send: &mpsc::Sender<TrayAction>, window: ConsoleWindow, action: TrayAction) {
+    if send.send(action).is_ok() {
+        window.wake(matches!(action, TrayAction::Open | TrayAction::Pair));
     }
 }
 
@@ -217,6 +225,53 @@ fn pixel(state: TrayState, x: f32, y: f32) -> Option<Color32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_tray_command_wakes_hidden_console() {
+        use std::num::NonZeroIsize;
+        use tray_icon::menu::ContextMenu;
+        use windows::{
+            core::w,
+            Win32::{
+                Foundation::{LPARAM, WPARAM},
+                UI::WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, GetMenuItemID, HMENU, IsWindowVisible, MSG,
+                    PM_REMOVE, PeekMessageW, SendMessageW, WINDOW_EX_STYLE, WM_COMMAND, WM_PAINT, WS_POPUP,
+                },
+            },
+        };
+
+        let menu = Menu::new();
+        let quit = MenuItem::new("Quit", true, None);
+        menu.append(&quit).unwrap();
+        let native = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("STATIC"), w!("WrenAudio tray test"),
+                WS_POPUP, 0, 0, 16, 16, None, None, None, None,
+            )
+        }.unwrap();
+        let console = ConsoleWindow(NonZeroIsize::new(native.0 as isize).unwrap());
+        unsafe {
+            menu.attach_menu_subclass_for_hwnd(native.0 as isize);
+            let id = GetMenuItemID(HMENU(menu.hpopupmenu() as *mut _), 0);
+            assert_ne!(id, u32::MAX);
+            SendMessageW(native, WM_COMMAND, WPARAM(id as usize), LPARAM(0));
+            menu.detach_menu_subclass_from_hwnd(native.0 as isize);
+        }
+
+        let (send, actions) = mpsc::channel();
+        let event = MenuEvent::receiver().try_recv().unwrap();
+        dispatch_menu(&[(quit.id().clone(), TrayAction::Quit)], &send, console, event);
+
+        let mut msg = MSG::default();
+        let posted_redraw = unsafe { PeekMessageW(&mut msg, native, WM_PAINT, WM_PAINT, PM_REMOVE) };
+        let visible = unsafe { IsWindowVisible(native) };
+        unsafe { DestroyWindow(native) }.unwrap();
+        assert!(matches!(actions.try_recv(), Ok(TrayAction::Quit)));
+        assert!(posted_redraw.as_bool());
+        assert!(!visible.as_bool());
+    }
+
     #[test]
     fn all_states_have_distinct_rgba_icons() {
         let states = [TrayState::Offline, TrayState::Standby, TrayState::Mic, TrayState::Speaker, TrayState::Duplex, TrayState::Muted];

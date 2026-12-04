@@ -93,9 +93,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let result = eframe::run_native(
         "WrenAudio", options,
         Box::new(move |cc| {
-            let activation = activation.listen(cc.egui_ctx.clone())?;
+            let window = ConsoleWindow::new(cc)?;
+            let activation = activation.listen(window)?;
             Ok(Box::new(ui::WrenUiApp::new(
-                &cc.egui_ctx, snapshots, commands, initial, minimized, activation,
+                &cc.egui_ctx, snapshots, commands, initial, minimized, activation, window,
             )))
         }),
     );
@@ -131,6 +132,40 @@ impl Drop for InstanceMutex {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Copy)]
+struct ConsoleWindow(std::num::NonZeroIsize);
+
+#[cfg(windows)]
+impl ConsoleWindow {
+    fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, raw_window_handle::HandleError> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let RawWindowHandle::Win32(handle) = cc.window_handle()?.as_raw() else {
+            return Err(raw_window_handle::HandleError::NotSupported);
+        };
+        Ok(Self(handle.hwnd))
+    }
+
+    fn wake(self, show: bool) {
+        use windows::Win32::{
+            Foundation::{HWND, LPARAM, WPARAM},
+            UI::WindowsAndMessaging::{IsWindowVisible, PostMessageW, SW_SHOW, ShowWindowAsync, WM_PAINT},
+        };
+
+        let hwnd = HWND(self.0.get() as *mut _);
+        unsafe {
+            if show && !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindowAsync(hwnd, SW_SHOW);
+            }
+            // Wake winit without waiting for the renderer to schedule a frame for a hidden window.
+            if let Err(error) = PostMessageW(hwnd, WM_PAINT, WPARAM(0), LPARAM(0)) {
+                tracing::debug!(%error, "could not wake the Windows console");
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
 struct ConsoleActivation(std::os::windows::io::OwnedHandle);
 
 #[cfg(windows)]
@@ -157,7 +192,7 @@ impl ConsoleActivation {
 
     fn listen(
         self,
-        ctx: egui::Context,
+        window: ConsoleWindow,
     ) -> Result<ConsoleActivationListener, Box<dyn std::error::Error + Send + Sync>> {
         use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
         use windows::Win32::{
@@ -174,9 +209,7 @@ impl ConsoleActivation {
             let activate = WAIT_EVENT(WAIT_OBJECT_0.0 + 1);
             while unsafe { WaitForMultipleObjects(&handles, false, INFINITE) } == activate {
                 worker_pending.store(true, Ordering::Release);
-                // A hidden viewport does not redraw until it is made visible, just like tray Open.
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.request_repaint();
+                window.wake(true);
             }
         })?;
         Ok(ConsoleActivationListener { stop, pending, worker: Some(worker) })

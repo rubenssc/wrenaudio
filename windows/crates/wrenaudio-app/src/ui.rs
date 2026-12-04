@@ -17,7 +17,7 @@ use wrenaudio_net::{
 use wrenaudio_protocol::{CodecPreset, PairingUri};
 
 use crate::{
-    ConsoleActivationListener, autostart,
+    ConsoleActivationListener, ConsoleWindow, autostart,
     theme,
     tray::{ConsoleTray as TrayController, TrayAction},
 };
@@ -68,19 +68,21 @@ impl WrenUiApp {
         initial: RuntimeSnapshot,
         minimized: bool,
         activation: ConsoleActivationListener,
+        window: ConsoleWindow,
     ) -> Self {
         theme::install(ctx);
         let (autostart, local_error) = match autostart::enabled() {
             Ok(enabled) => (enabled, None),
             Err(err) => (false, Some(format!("Could not check Windows startup: {err}"))),
         };
-        let (tray, local_error) = match TrayController::new(ctx, autostart) {
+        let (tray, local_error) = match TrayController::new(window, autostart) {
             Ok(tray) => (Some(tray), local_error),
             Err(err) => (None, Some(format!("Could not start the system tray: {err}"))),
         };
         let hidden = minimized && tray.is_some();
-        if minimized && !hidden {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        if minimized {
+            // eframe shows the window after its first paint, before applying viewport commands.
+            ctx.send_viewport_cmd(ViewportCommand::Visible(!hidden));
         }
         Self {
             snapshots,

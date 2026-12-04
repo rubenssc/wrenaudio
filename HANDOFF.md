@@ -2,12 +2,12 @@
 
 ## Last Updated
 
-- 2026-12-04 23:07 (+05:45) · Codex (Standalone)
+- 2026-12-04 23:18 (+05:45) · Codex (Standalone)
 
 ## Current Status & Recent Progress
 
-- Installed and opened the refreshed Windows release at `windows/target/release/wrenaudio.exe`. Confirmed a single responding WrenAudio window and an established phone connection on the same process.
-- A normal second launch now signals the running instance. A blocking Windows event listener wakes the console through the same visibility command used by tray Open. The native event regression, all 32 Windows tests, strict Clippy, and the release build passed. Desktop control was stopped with Escape before the final hidden-to-visible check.
+- Installed the tray fix at `windows/target/release/wrenaudio.exe`. The app started hidden with `--minimized`, opened on a normal launch, and reopened on the same process after closing the console to the tray.
+- Tray actions and repeat launches now wake the Windows message loop directly. Left-click opens the console and right-click opens its menu. A native Quit menu event passed automated dispatch and hidden-window wake checks. All 33 Windows tests, strict Clippy, and the release build passed.
 - The Windows console now uses opaque surfaces and a fixed top strip for Overview, Routing, Settings, and Pair phone. The floating glass renderer, ambient glow, and extra bottom scroll padding were removed. The Windows design spec is in `design-system/wrenaudio/MASTER.md`.
 - Android Home telemetry now shows latency and audio route. Verified in connected standby in both themes, and all 13 JVM tests and the debug build passed. WrenAudio was in use on CPH2719, so the patched APK was verified on the emulator.
 - Refreshed the four 1000 × 1710 README mockups with more clearance around the native clock, Wi-Fi, and battery icons. The API 30 emulator paired with a loopback WrenAudio peer for the connected views. The screen and status-bar pixels match the captures, and the gallery fits desktop and mobile widths.
@@ -29,7 +29,7 @@
 
 ## Modified Files
 
-- `windows/crates/wrenaudio-app/src/{main,ui}.rs` — single-instance activation event and console restore.
+- `windows/crates/wrenaudio-app/src/{main,tray,ui}.rs` — single-instance activation, native tray dispatch, and startup visibility.
 - `windows/crates/wrenaudio-app/src/{main,theme,ui}.rs` — desktop navigation, window size, and opaque console styles. The old `glass_nav.rs` module was deleted.
 - `design-system/wrenaudio/MASTER.md` — Windows console layout and color tokens.
 - `android/.../ui/HomeScreen.kt`, `design-system/wrenaudio/ANDROID.md` — display and spec for Home telemetry.
@@ -46,7 +46,7 @@
 
 ## Pending Tasks
 
-1. Check the installed Windows console at normal and minimum sizes, including all three pages, Pair phone, and reopening it after closing to the tray.
+1. Check the installed Windows console at normal and minimum sizes, including all three pages and the Pair phone dialog. The notification-area menu entries can be exercised manually, including a full Quit of the running app.
 2. Install the new APK when WrenAudio is idle on CPH2719. Review dark and light themes, including hardware blur and refraction.
 3. Verify on CPH2719 that changing quality from either app updates the other, then restore Balanced.
 4. Verify the diagnostic tone, full duplex, single-cable contention, device hotplug, and Wi-Fi reconnect.

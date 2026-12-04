@@ -5307,6 +5307,7 @@ dependencies = [
  "egui",
  "muda",
  "qrcode",
+ "raw-window-handle",
  "tokio",
  "tracing",
  "tracing-subscriber",
