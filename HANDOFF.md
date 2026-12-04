@@ -2,10 +2,11 @@
 
 ## Last Updated
 
-- 2026-12-04 22:23 (+05:45) · Codex (Standalone)
+- 2026-12-04 22:25 (+05:45) · Codex (Standalone)
 
 ## Current Status & Recent Progress
 
+- The user authorized agents to commit their completed, verified WrenAudio changes locally by default. `AGENTS.md` records the standing permission and the separate approval for remotes and publication.
 - Recorded the first local Git baseline on `main`. Audited the candidate files for generated artifacts and scanned for common credential patterns. GitHub publication is pending authorization.
 - Baseline verification passed Windows Clippy, 31 Rust tests, the Windows release build, and Android's 13 tests and debug build.
 - Fixed the Android Liquid Glass navbar's rectangular press overlay. The tab uses the moving glass highlight for touch feedback and a rounded outline for keyboard focus.
@@ -23,6 +24,7 @@
 
 ## Modified Files
 
+- `AGENTS.md` — standing permission for focused local commits.
 - `.gitignore` — exclude generated Java heap dumps from Git.
 - `android/.../ui/glass/LiquidGlassNavBar.kt` — tab touch feedback and rounded keyboard-focus outline.
 - `android/app/src/main/java/dev/wrenaudio/app/ui/theme/{Color,Theme,Type}.kt` — `WrenColors`/`LocalWrenColors`/`WrenTheme`/`WrenType` tokens. The old `LocalWrenExtendedColors`/`telemetryStyle` were removed.
@@ -36,7 +38,7 @@
 1. Review the redesign and navbar on CPH2719 in dark and light themes, including the hardware blur and refraction.
 2. Verify on CPH2719 that changing quality from either app updates the other, then restore Balanced.
 3. Verify the diagnostic tone, full duplex, single-cable contention, device hotplug, and Wi-Fi reconnect.
-4. Finalize the walkthrough. Keep the repo local unless the user authorizes Git actions.
+4. Finalize the walkthrough. Keep the repo local until the user authorizes a remote or publication.
 
 ## Known Issues & Blockers
 

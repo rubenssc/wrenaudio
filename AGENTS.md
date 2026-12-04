@@ -81,7 +81,9 @@ Set-Location "C:\Users\Ruben\Documents\wrenaudio\android"
 1. **Git & GitHub Isolation (STRICT):**
    - Repo-local `.git/config` is pinned to `Ruben Chaudhary <146335867+rubenssc@users.noreply.github.com>` and `credential.https://github.com.username = rubenssc`.
    - NEVER modify global `~/.gitconfig` (`Chloe`) or the default `gh` CLI account (`homelander11`).
-   - NEVER commit, add remotes, push, or publish unless explicitly authorized by the user.
+   - The user grants standing authorization to commit WrenAudio task changes locally. After a task is complete and the relevant checks pass, review the diff and make a focused commit with the task changes and any required handoff updates.
+   - Leave unrelated or pre-existing changes out of the commit. Follow task-specific limits on committing, including requests to leave work uncommitted.
+   - Get separate explicit user authorization before adding a remote, pushing, publishing, or running destructive Git commands.
 2. **UI/UX (`design-system/wrenaudio/MASTER.md`):**
    - Zero emojis as structural icons; use crisp geometric icons and tabular monospace telemetry.
    - Maintain *Acoustic Studio Precision* dark-first styling on Windows and Dark + Light parity on Android.

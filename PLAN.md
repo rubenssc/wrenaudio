@@ -57,5 +57,6 @@
 - [/] Redesign the Android app from scratch as **Quiet Signal** (`design-system/wrenaudio/ANDROID.md`): monochrome tokens with color only for state, signal-orb Home, Computers list with action sheet, grouped Settings, and a segmented Pair screen with PIN boxes. The Liquid Glass bar is unchanged. `testDebugUnitTest assembleDebug` passed with no Kotlin warnings and the APK is installed on CPH2719. The on-device visual review is still pending.
 - [x] Remove the rectangular touch ripple from the Android Liquid Glass tabs. Retain the animated glass highlight and a rounded keyboard-focus outline. Verified in both themes on the API 30 emulator, passed all 13 JVM tests, built the debug APK, and installed it on CPH2719.
 - [x] Record the initial local Git baseline on `main`. Windows Clippy, 31 tests, and the release build passed. Android’s 13 tests and the debug build passed. Generated files, including Java heap dumps, are ignored.
+- [x] Give WrenAudio agents standing permission to make focused local commits after verification. GitHub publication still requires separate authorization.
 - [ ] Address existing Rust formatting differences before submitting a PR.
 - [ ] Finalize `walkthrough.md` and prepare a GitHub publishing checklist when requested.
