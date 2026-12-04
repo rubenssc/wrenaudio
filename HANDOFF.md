@@ -2,7 +2,7 @@
 
 ## Last Updated
 
-- 2026-12-04 23:22 (+05:45) · Codex (Standalone)
+- 2026-12-04 23:27 (+05:45) · Codex (Standalone)
 
 ## Current Status & Recent Progress
 
@@ -10,7 +10,7 @@
 - Installed the tray fix at `windows/target/release/wrenaudio.exe`. The app started hidden with `--minimized`, opened on a normal launch, and reopened on the same process after closing the console to the tray.
 - Tray actions and repeat launches now wake the Windows message loop directly. Left-click opens the console and right-click opens its menu. A native Quit menu event passed automated dispatch and hidden-window wake checks. All 33 Windows tests, strict Clippy, and the release build passed.
 - The Windows console now uses opaque surfaces and a fixed top strip for Overview, Routing, Settings, and Pair phone. The floating glass renderer, ambient glow, and extra bottom scroll padding were removed. The Windows design spec is in `design-system/wrenaudio/MASTER.md`.
-- Android Home telemetry now shows latency and audio route. Verified in connected standby in both themes, and all 13 JVM tests and the debug build passed. WrenAudio was in use on CPH2719, so the patched APK was verified on the emulator.
+- Android Home telemetry now shows latency and audio route. Verified connected standby in both themes on the emulator, and all 13 JVM tests and the debug build passed. Installed the updated APK on CPH2719 and verified its SHA-256 hash against the tested build.
 - Refreshed the four 1000 × 1710 README mockups with more clearance around the native clock, Wi-Fi, and battery icons. The API 30 emulator paired with a loopback WrenAudio peer for the connected views. The screen and status-bar pixels match the captures, and the gallery fits desktop and mobile widths.
 - The user authorized agents to commit their completed, verified WrenAudio changes locally by default. `AGENTS.md` records the standing permission and the separate approval for remotes and publication.
 - Recorded the first local Git baseline on `main`. Audited the candidate files for generated artifacts and scanned for common credential patterns. GitHub publication is pending authorization.
@@ -48,7 +48,7 @@
 ## Pending Tasks
 
 1. Check the installed Windows console at normal and minimum sizes, including all three pages and the Pair phone dialog. The notification-area menu entries can be exercised manually, including a full Quit of the running app.
-2. Install the new APK when WrenAudio is idle on CPH2719. Review dark and light themes, including hardware blur and refraction.
+2. Review dark and light themes on CPH2719, including hardware blur and refraction.
 3. Verify on CPH2719 that changing quality from either app updates the other, then restore Balanced.
 4. Verify the diagnostic tone, full duplex, single-cable contention, device hotplug, and Wi-Fi reconnect.
 5. Finalize the walkthrough. Keep the repo local until the user authorizes a remote or publication.
