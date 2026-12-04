@@ -1,0 +1,34 @@
+# Generated & build artifacts
+**/target/
+**/build/
+**/.gradle/
+**/.kotlin/
+**/.idea/
+**/*.iml
+**/local.properties
+**/.cxx/
+**/.externalNativeBuild/
+**/captures/
+**/*.apk
+**/*.aab
+**/*.ap_
+**/*.dex
+*.hprof
+**/*.keystore
+**/*.jks
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.vscode/
+
+# Logs & runtime secrets
+*.log
+*.env
+.env.*
+identity.json
+config.local.toml

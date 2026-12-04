@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WrenAudio</string>
+    <string name="standby_channel">WrenAudio standby</string>
+    <string name="status_connecting">Connecting to a paired PC</string>
+    <string name="status_standby">Standby</string>
+    <string name="status_active">Audio active</string>
+    <string name="privacy_mute">Privacy Mute</string>
+    <string name="privacy_unmute">Unmute Microphone</string>
+    <string name="stop_standby">Stop Standby</string>
+    <string name="resume_standby">Resume Standby</string>
+</resources>
