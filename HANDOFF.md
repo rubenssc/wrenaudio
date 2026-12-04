@@ -2,10 +2,11 @@
 
 ## Last Updated
 
-- 2026-12-04 22:25 (+05:45) · Codex (Standalone)
+- 2026-12-04 22:39 (+05:45) · Codex (Standalone)
 
 ## Current Status & Recent Progress
 
+- Added a README showcase with four linked 1000 × 1710 WebPs from the API 30 emulator. The emulator paired with a loopback WrenAudio test peer to show genuine standby, connection, and audio quality states. The assets total about 306 KB. Verified their screen pixels against the captures and rendered the gallery locally at desktop and mobile widths.
 - The user authorized agents to commit their completed, verified WrenAudio changes locally by default. `AGENTS.md` records the standing permission and the separate approval for remotes and publication.
 - Recorded the first local Git baseline on `main`. Audited the candidate files for generated artifacts and scanned for common credential patterns. GitHub publication is pending authorization.
 - Baseline verification passed Windows Clippy, 31 Rust tests, the Windows release build, and Android's 13 tests and debug build.
@@ -24,6 +25,7 @@
 
 ## Modified Files
 
+- `README.md`, `assets/showcase/android-*.webp` — four full-screen captures in matching device frames, with descriptive alternative text and links to the full-resolution images.
 - `AGENTS.md` — standing permission for focused local commits.
 - `.gitignore` — exclude generated Java heap dumps from Git.
 - `android/.../ui/glass/LiquidGlassNavBar.kt` — tab touch feedback and rounded keyboard-focus outline.
