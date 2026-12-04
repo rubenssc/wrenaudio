@@ -179,35 +179,34 @@ impl WrenUiApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    // Keep the button's selected semantics and draw its indicator here.
+                    ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
+                    ui.visuals_mut().selection.stroke = Stroke::NONE;
                     for page in ConsolePage::ALL {
                         let selected = page == self.page;
                         let tab = Button::new(page.label())
                             .frame(false)
                             .selected(selected)
-                            .min_size(vec2(0.0, 32.0));
+                            .min_size(vec2(72.0, 32.0));
                         let response = ui.add_enabled(!pairing_open, tab);
                         if response.clicked() {
                             self.page = page;
                         }
-                        if selected || response.hovered() {
+                        let focused = response.has_focus();
+                        if selected || focused || response.hovered() {
                             let color = if selected {
                                 theme::ACCENT
+                            } else if focused {
+                                theme::PRIMARY
                             } else {
                                 theme::BORDER_STRONG
                             };
+                            let height = if focused { 3.0 } else { 2.0 };
                             let line = Rect::from_center_size(
-                                response.rect.center_bottom() - vec2(0.0, 1.0),
-                                vec2(response.rect.width() - 14.0, 2.0),
+                                response.rect.center_bottom() - vec2(0.0, height / 2.0),
+                                vec2(response.rect.width() - 24.0, height),
                             );
                             ui.painter().rect_filled(line, CornerRadius::same(1), color);
-                        }
-                        if response.has_focus() {
-                            ui.painter().rect_stroke(
-                                response.rect.shrink(1.0),
-                                CornerRadius::same(4),
-                                Stroke::new(1.0_f32, theme::ACCENT),
-                                StrokeKind::Inside,
-                            );
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
