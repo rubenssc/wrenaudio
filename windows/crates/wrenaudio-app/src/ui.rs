@@ -1,13 +1,12 @@
 use std::{
-    f32::consts::PI,
     process::Command,
     time::{Duration, Instant},
 };
 
 use egui::{
-    Align, Color32, ColorImage, ComboBox, Context, CornerRadius, Frame, Grid, Id, Label, Layout,
-    Margin, Mesh, Modal, Rect, RichText, Sense, Shape, Stroke, TextureHandle, TextureOptions, Ui,
-    ViewportCommand, vec2,
+    Align, Button, Color32, ColorImage, ComboBox, Context, CornerRadius, Frame, Grid, Id, Label,
+    Layout, Margin, Modal, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions,
+    TopBottomPanel, Ui, ViewportCommand, vec2,
 };
 use qrcode::{Color, QrCode};
 use tokio::sync::{mpsc, watch};
@@ -19,12 +18,31 @@ use wrenaudio_protocol::{CodecPreset, PairingUri};
 
 use crate::{
     autostart,
-    glass_nav::{self, FloatingGlassNavState, GlassNavAction, NavTab},
     theme,
     tray::{ConsoleTray as TrayController, TrayAction},
 };
 
 const DISABLED: &str = "";
+
+#[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
+enum ConsolePage {
+    #[default]
+    Overview,
+    Routing,
+    Settings,
+}
+
+impl ConsolePage {
+    const ALL: [Self; 3] = [Self::Overview, Self::Routing, Self::Settings];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Routing => "Routing",
+            Self::Settings => "Settings",
+        }
+    }
+}
 
 pub struct WrenUiApp {
     snapshots: Option<watch::Receiver<RuntimeSnapshot>>,
@@ -37,7 +55,7 @@ pub struct WrenUiApp {
     local_error: Option<String>,
     peaks: [f32; 2],
     last_frame: Instant,
-    nav: FloatingGlassNavState,
+    page: ConsolePage,
     pairing_art: Option<PairingArt>,
 }
 
@@ -73,7 +91,7 @@ impl WrenUiApp {
             local_error,
             peaks: [0.0; 2],
             last_frame: Instant::now(),
-            nav: FloatingGlassNavState::default(),
+            page: ConsolePage::default(),
             pairing_art: None,
         }
     }
@@ -150,12 +168,61 @@ impl WrenUiApp {
             .or(state.routing_note.as_deref())
     }
 
+    fn navigation(&mut self, ctx: &Context, pairing_open: bool) {
+        let pair = TopBottomPanel::top("console_navigation")
+            .frame(Frame::new().fill(theme::SURFACE).inner_margin(Margin::symmetric(14, 6)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for page in ConsolePage::ALL {
+                        let selected = page == self.page;
+                        let tab = Button::new(page.label())
+                            .frame(false)
+                            .selected(selected)
+                            .min_size(vec2(0.0, 32.0));
+                        let response = ui.add_enabled(!pairing_open, tab);
+                        if response.clicked() {
+                            self.page = page;
+                        }
+                        if selected || response.hovered() {
+                            let color = if selected {
+                                theme::ACCENT
+                            } else {
+                                theme::BORDER_STRONG
+                            };
+                            let line = Rect::from_center_size(
+                                response.rect.center_bottom() - vec2(0.0, 1.0),
+                                vec2(response.rect.width() - 14.0, 2.0),
+                            );
+                            ui.painter().rect_filled(line, CornerRadius::same(1), color);
+                        }
+                        if response.has_focus() {
+                            ui.painter().rect_stroke(
+                                response.rect.shrink(1.0),
+                                CornerRadius::same(4),
+                                Stroke::new(1.0_f32, theme::ACCENT),
+                                StrokeKind::Inside,
+                            );
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_enabled(
+                            self.commands.is_some() && !pairing_open,
+                            theme::primary("Pair phone"),
+                        ).clicked()
+                    }).inner
+                }).inner
+            }).inner;
+        if pair {
+            self.send(AppCommand::StartPairing);
+        }
+    }
+
     fn overview(&mut self, ui: &mut Ui, state: &RuntimeSnapshot, presence: Presence) {
         let controls = self.commands.is_some() && state.pairing.is_none();
-        let pair = theme::card(ui, |ui| {
-            ui.set_width(ui.available_width());
+        theme::card(ui, |ui| {
             ui.horizontal(|ui| {
-                presence_emblem(ui, presence, self.peaks[0].max(self.peaks[1]));
+                phone_mark(ui, presence);
                 ui.vertical(|ui| {
                     if let ConnectionStatus::Connected { phone_name, .. } = &state.connection {
                         ui.label(RichText::new(phone_name).size(16.0).strong());
@@ -163,40 +230,35 @@ impl WrenUiApp {
                         ui.horizontal_wrapped(|ui| {
                             if let Some(pct) = state.phone_battery_pct {
                                 let charging = if state.phone_charging { " · Charging" } else { "" };
-                                mono_pill(ui, format!("Battery {pct}%{charging}"));
+                                metric_tag(ui, format!("Battery {pct}%{charging}"));
                             }
                             if let Some(route) = &state.phone_route {
-                                mono_pill(ui, route);
+                                metric_tag(ui, route);
                             }
                             if let Some(rtt) = state.rtt_ms {
-                                mono_pill(ui, format!("{rtt:.0} ms"));
+                                metric_tag(ui, format!("{rtt:.0} ms"));
                             }
                         });
-                        false
                     } else if state.config.paired_phones.is_empty() {
-                        ui.label(RichText::new("Connect Your Phone").size(16.0).strong());
+                        ui.label(RichText::new("Connect your phone").size(16.0).strong());
                         ui.label(theme::secondary(
-                            "Click the + button below or Pair Phone to link via QR code.",
+                            "Choose Pair phone to link your phone by QR code.",
                         ));
-                        ui.add_enabled(controls, theme::primary("Pair Phone")).clicked()
                     } else {
-                        ui.label(RichText::new("Waiting for Phone").size(16.0).strong());
+                        ui.label(RichText::new("Waiting for phone").size(16.0).strong());
                         ui.label(theme::secondary(
                             "Open WrenAudio on your phone to connect automatically.",
                         ));
-                        false
                     }
-                }).inner
-            }).inner
-        }).inner;
-        if pair {
-            self.send(AppCommand::StartPairing);
-        }
+                });
+            });
+        });
 
         let [mic_render, mic_monitor, speaker_source, speaker_loopback] =
             state.resolved_audio_endpoints(&state.config);
         let mic_disabled = disabled(&state.config.mic_render_endpoint_id);
         let speaker_disabled = speaker_disabled(&state.config);
+        ui.label(RichText::new("Audio controls").size(15.0).strong());
         ui.columns(2, |cols| {
             let mic = theme::card(&mut cols[0], |ui| {
                 let muted = matches!(state.config.mic_override, OverrideMode::Muted)
@@ -250,7 +312,7 @@ impl WrenUiApp {
                 let test = ui.add_enabled(
                     controls && !speaker_disabled && !state.testing_speaker
                         && matches!(state.connection, ConnectionStatus::Connected { .. }),
-                    theme::secondary_button(if state.testing_speaker { "Playing Tone..." } else { "Test Sound" })
+                    theme::secondary_button(if state.testing_speaker { "Playing tone…" } else { "Test sound" })
                         .min_size(vec2(ui.available_width(), 28.0)),
                 ).clicked();
                 (mode, test)
@@ -268,11 +330,11 @@ impl WrenUiApp {
 
         let auto = theme::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Smart Auto-Routing").strong());
-                sample_rate_pill(ui, [mic_render, mic_monitor, speaker_source, speaker_loopback]);
+                ui.label(RichText::new("Automatic routing").strong());
+                sample_rate_tag(ui, [mic_render, mic_monitor, speaker_source, speaker_loopback]);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.warning(state).is_some() {
-                        theme::pill(ui, "Check Routing", theme::AMBER, theme::AMBER_BG);
+                        theme::tag(ui, "Check routing", theme::AMBER, theme::AMBER_BG);
                         false
                     } else {
                         ui.add_enabled(controls, theme::secondary_button("Auto-Configure")).clicked()
@@ -297,12 +359,11 @@ impl WrenUiApp {
             &config.speaker_render_endpoint_id, &config.speaker_capture_endpoint_id,
         ].into_iter().all(Option::is_none);
 
-        ui.label(theme::section_label("Audio Routing"));
         theme::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Automatic Audio Bridge").size(15.0).strong());
-                theme::pill(ui, if automatic { "Automatic" } else { "Custom" }, theme::ACCENT, theme::ACCENT_BG);
-                sample_rate_pill(ui, resolved);
+                ui.label(RichText::new("Audio endpoints").size(15.0).strong());
+                theme::tag(ui, if automatic { "Automatic" } else { "Custom" }, theme::ACCENT, theme::ACCENT_BG);
+                sample_rate_tag(ui, resolved);
             });
             let [mic_render, mic_monitor, speaker_source, speaker_loopback] = resolved;
             let mic = mic_monitor.or(mic_render);
@@ -390,12 +451,10 @@ impl WrenUiApp {
     fn settings(&mut self, ui: &mut Ui, state: &RuntimeSnapshot) {
         let controls = self.commands.is_some() && state.pairing.is_none();
         let mut config = state.config.clone();
-        ui.label(theme::section_label("Settings"));
         let audio_changed = theme::card(ui, |ui| {
-            card_title(ui, "Audio & Microphone");
+            card_title(ui, "Audio quality");
             ui.add_enabled_ui(controls, |ui| {
                 let mut changed = false;
-                ui.label("Audio quality");
                 for (preset, label, description) in [
                     (CodecPreset::Opus5ms, "Fast", "Lower delay for calls and games. Works best on stable Wi-Fi."),
                     (CodecPreset::Opus10ms, "Balanced (recommended)", "Clear audio with lower Wi-Fi use and recovery from brief packet loss."),
@@ -405,6 +464,7 @@ impl WrenUiApp {
                     ui.indent(label, |ui| { ui.label(theme::secondary(description)); });
                 }
                 ui.separator();
+                card_title(ui, "Microphone");
                 changed |= ui.add(egui::Slider::new(&mut config.mic_gain_db, -12.0..=24.0)
                     .suffix(" dB").text("Mic Boost")).changed();
                 changed |= ui.add(egui::Slider::new(&mut config.noise_gate_db, -80.0..=-20.0)
@@ -414,7 +474,7 @@ impl WrenUiApp {
             }).inner
         }).inner;
         let (power_changed, startup) = theme::card(ui, |ui| {
-            card_title(ui, "Power & System");
+            card_title(ui, "Startup and power");
             let changed = ui.add_enabled_ui(controls, |ui| {
                 let mic = ui.add(egui::Slider::new(&mut config.mic_idle_timeout_ms, 0..=10_000)
                     .suffix(" ms").text("Mic Auto-Sleep")).changed();
@@ -436,10 +496,10 @@ impl WrenUiApp {
 
         telemetry(ui, state);
         let action = theme::card(ui, |ui| {
-            card_title(ui, "Paired Phones");
+            card_title(ui, "Paired phones");
             if state.config.paired_phones.is_empty() {
                 ui.label(theme::secondary("No phones paired yet"));
-                return ui.add_enabled(controls, theme::primary("Pair Phone"))
+                return ui.add_enabled(controls, theme::secondary_button("Pair phone"))
                     .clicked().then_some(AppCommand::StartPairing);
             }
             let mut action = None;
@@ -451,7 +511,7 @@ impl WrenUiApp {
                             ui.set_max_width(name_width);
                             ui.add(Label::new(RichText::new(phone.name.as_str()).strong()).truncate());
                             let short_id: String = phone.id.chars().take(14).collect();
-                            mono_pill(ui, short_id);
+                            metric_tag(ui, short_id);
                         }).response.on_hover_text(phone.id.as_str());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.add_enabled(controls, theme::danger("Remove")).clicked() {
@@ -484,15 +544,15 @@ impl WrenUiApp {
             .frame(Frame::new()
                 .fill(theme::SURFACE_ELEVATED)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                .corner_radius(CornerRadius::same(22))
+                .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(22)))
             .show(ctx, |ui| {
                 ui.set_width(272.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("Pair Phone").size(19.0).strong());
+                    ui.label(RichText::new("Pair phone").size(19.0).strong());
                     ui.label(theme::secondary("Scan with WrenAudio on your phone."));
                     if let Some(texture) = &art.qr {
-                        Frame::new().corner_radius(CornerRadius::same(16))
+                        Frame::new().corner_radius(CornerRadius::same(4))
                             .inner_margin(Margin::same(14)).fill(Color32::WHITE)
                             .show(ui, |ui| {
                                 let modules = texture.size()[0] as f32;
@@ -505,7 +565,7 @@ impl WrenUiApp {
                     }
                     ui.label(RichText::new(pin).monospace().size(32.0).strong());
                     if let Some(address) = &art.address {
-                        mono_pill(ui, address);
+                        metric_tag(ui, address);
                     }
                     ui.add(egui::ProgressBar::new(fraction).fill(theme::ACCENT).desired_width(232.0));
                     ui.label(theme::secondary(format!("Expires in {remaining}s")).monospace().size(11.0));
@@ -549,28 +609,20 @@ impl eframe::App for WrenUiApp {
         }
 
         let presence = Presence::from_snapshot(&state);
+        self.navigation(ctx, state.pairing.is_some());
         egui::CentralPanel::default().frame(Frame::new().fill(theme::CANVAS)).show(ctx, |ui| {
-            ambient_glow(ui.painter(), ui.max_rect(), presence);
-            egui::ScrollArea::vertical().id_salt(self.nav.current().label())
+            egui::ScrollArea::vertical().id_salt(self.page)
                 .auto_shrink([false, false]).show(ui, |ui| {
-                Frame::new().inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 0 })
-                    .show(ui, |ui| {
-                        header(ui, presence);
-                        match self.nav.current() {
-                            NavTab::Overview => self.overview(ui, &state, presence),
-                            NavTab::Routing => self.routing(ui, &state),
-                            NavTab::Settings => self.settings(ui, &state),
-                        }
-                        ui.add_space(92.0);
-                    });
+                Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+                    page_heading(ui, self.page, presence);
+                    match self.page {
+                        ConsolePage::Overview => self.overview(ui, &state, presence),
+                        ConsolePage::Routing => self.routing(ui, &state),
+                        ConsolePage::Settings => self.settings(ui, &state),
+                    }
+                });
             });
         });
-        if glass_nav::show(
-            ctx, &mut self.nav, state.pairing.is_none(),
-            self.commands.is_some() && state.pairing.is_none(),
-        ) == GlassNavAction::PairPhone {
-            self.send(AppCommand::StartPairing);
-        }
         if let Some(pairing) = &state.pairing {
             self.pairing_modal(ctx, pairing);
         }
@@ -608,12 +660,12 @@ impl Presence {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Offline => "OFFLINE",
-            Self::Standby => "STANDBY",
-            Self::Mic => "MIC LIVE",
-            Self::Speaker => "SPEAKER LIVE",
-            Self::Duplex => "DUPLEX AEC",
-            Self::Muted => "MUTED",
+            Self::Offline => "Offline",
+            Self::Standby => "Standby",
+            Self::Mic => "Microphone live",
+            Self::Speaker => "Speaker live",
+            Self::Duplex => "Two-way audio",
+            Self::Muted => "Muted",
         }
     }
 
@@ -630,7 +682,7 @@ impl Presence {
 
     fn colors(self) -> (Color32, Color32) {
         match self {
-            Self::Offline => (theme::TERTIARY, theme::SUBTLE),
+            Self::Offline => (theme::SECONDARY, theme::SUBTLE),
             Self::Standby => (theme::SECONDARY, theme::SUBTLE),
             Self::Mic => (theme::AMBER, theme::AMBER_BG),
             Self::Speaker => (theme::GREEN, theme::GREEN_BG),
@@ -640,89 +692,39 @@ impl Presence {
     }
 }
 
-fn tint(color: Color32, alpha: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
-}
-
-fn ambient_glow(painter: &egui::Painter, rect: Rect, presence: Presence) {
-    let color = match presence {
-        Presence::Mic | Presence::Speaker | Presence::Duplex => presence.colors().0,
-        _ => Color32::from_rgb(0xBF, 0xD5, 0xF8),
-    };
-    let center = rect.center_top();
-    let radii = vec2(rect.width() * 0.66, 224.0);
-    const SEGMENTS: u32 = 32;
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(center, tint(color, 30));
-    for (ring, (radius, alpha)) in [(0.32, 16), (0.66, 5), (1.0, 0)].into_iter().enumerate() {
-        for step in 0..=SEGMENTS {
-            let angle = PI * step as f32 / SEGMENTS as f32;
-            let (sin, cos) = angle.sin_cos();
-            mesh.colored_vertex(
-                center + vec2(radii.x * cos, radii.y * sin) * radius,
-                tint(color, alpha),
-            );
-            if step > 0 {
-                let i = 1 + ring as u32 * (SEGMENTS + 1) + step;
-                if ring == 0 {
-                    mesh.add_triangle(0, i - 1, i);
-                } else {
-                    let inner = i - SEGMENTS - 1;
-                    mesh.add_triangle(inner - 1, i - 1, i);
-                    mesh.add_triangle(inner - 1, i, inner);
-                }
-            }
-        }
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
-fn header(ui: &mut Ui, presence: Presence) {
+fn page_heading(ui: &mut Ui, page: ConsolePage, presence: Presence) {
     ui.horizontal(|ui| {
-        wren_mark(ui);
-        ui.label(RichText::new("WrenAudio").size(19.0).strong());
+        ui.label(RichText::new(page.label()).size(25.0).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let (fg, bg) = presence.colors();
-            theme::pill(ui, presence.label(), fg, bg);
+            theme::tag(ui, presence.label(), fg, bg);
         });
     });
 }
 
-fn wren_mark(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+fn phone_mark(ui: &mut Ui, presence: Presence) {
+    let (rect, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
     let center = rect.center();
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(9), theme::ACCENT_BG);
-    painter.add(Shape::line(
-        [(-7.0, -3.5), (-3.8, 4.0), (0.0, -1.4), (3.8, 4.0), (7.0, -3.5)]
-            .map(|(x, y)| center + vec2(x, y)).to_vec(),
-        Stroke::new(1.6_f32, theme::ACCENT),
-    ));
-}
-
-fn presence_emblem(ui: &mut Ui, presence: Presence, peak: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(68.0, 68.0), Sense::hover());
-    let center = rect.center();
-    let painter = ui.painter();
-    let (color, glass) = presence.colors();
-    painter.circle_filled(center, 31.0, tint(color, (9.0 + peak * 12.0) as u8));
-    painter.circle_filled(center, 24.0 + peak * 4.0, glass);
-    painter.circle_stroke(center, 24.0 + peak * 4.0, Stroke::new(1.0_f32, tint(color, 82)));
-    painter.circle_stroke(center, 17.0, Stroke::new(1.0_f32, theme::BORDER_STRONG));
-    for (x, height) in [(-5.0, 3.0), (0.0, 6.0), (5.0, 4.0)] {
-        let height = height * (1.0 + 0.45 * peak);
-        painter.rect_filled(
-            Rect::from_center_size(center + vec2(x, 0.0), vec2(2.0, 2.0 * height)),
-            CornerRadius::same(1),
-            color,
-        );
-    }
+    let (fg, bg) = presence.colors();
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
+    let phone = Rect::from_center_size(center, vec2(14.0, 22.0));
+    painter.rect_stroke(
+        phone,
+        CornerRadius::same(3),
+        Stroke::new(1.5_f32, fg),
+        StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [center + vec2(-2.0, 7.0), center + vec2(2.0, 7.0)],
+        Stroke::new(1.5_f32, fg),
+    );
 }
 
 fn stream_header(ui: &mut Ui, title: &str, (status, fg, bg): (&str, Color32, Color32)) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(title).strong());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| theme::pill(ui, status, fg, bg));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| theme::tag(ui, status, fg, bg));
     });
 }
 
@@ -761,15 +763,16 @@ fn override_control(ui: &mut Ui, current: &OverrideMode, enabled: bool) -> Optio
             ("On", OverrideMode::ForceOn, "Keep this stream on"),
             ("Mute", OverrideMode::Muted, "Keep this stream off"),
         ] {
-            let selected = std::mem::discriminant(current) == std::mem::discriminant(&mode);
+            let selected = *current == mode;
             let (fg, bg, edge) = if selected {
-                (theme::ACCENT, theme::ACCENT_BG, tint(theme::ACCENT, 70))
+                (theme::ACCENT, theme::ACCENT_BG, theme::BORDER_STRONG)
             } else {
                 (theme::PRIMARY, theme::SUBTLE, theme::BORDER)
             };
             let button = egui::Button::new(RichText::new(label).size(11.0).color(fg))
                 .fill(bg).stroke(Stroke::new(1.0_f32, edge))
-                .corner_radius(CornerRadius::same(100)).min_size(vec2(width, 25.0));
+                .corner_radius(CornerRadius::same(4)).min_size(vec2(width, 25.0))
+                .selected(selected);
             if ui.add_enabled(enabled, button).on_hover_text(tip).clicked() && !selected {
                 change = Some(mode);
             }
@@ -790,19 +793,19 @@ fn has_virtual_cable(state: &RuntimeSnapshot) -> bool {
     state.endpoints.iter().any(|endpoint| endpoint.is_virtual_hint)
 }
 
-fn sample_rate_pill(ui: &mut Ui, endpoints: [Option<&AudioEndpointInfo>; 4]) {
+fn sample_rate_tag(ui: &mut Ui, endpoints: [Option<&AudioEndpointInfo>; 4]) {
     if endpoints.iter().flatten().any(|device| device.sample_rate != 48_000) {
-        theme::pill(ui, "Resampling", theme::AMBER, theme::AMBER_BG);
+        theme::tag(ui, "Resampling", theme::AMBER, theme::AMBER_BG);
     } else if endpoints.iter().any(Option::is_some) {
-        theme::pill(ui, "48 kHz Ready", theme::GREEN, theme::GREEN_BG);
+        theme::tag(ui, "48 kHz ready", theme::GREEN, theme::GREEN_BG);
     } else {
-        theme::pill(ui, "Setup", theme::SECONDARY, theme::SUBTLE);
+        theme::tag(ui, "Setup", theme::SECONDARY, theme::SUBTLE);
     }
 }
 
 fn notice(ui: &mut Ui, note: &str) {
     Frame::new().fill(theme::AMBER_BG).inner_margin(Margin::symmetric(10, 6))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(4))
         .show(ui, |ui| ui.label(RichText::new(note).size(11.5).color(theme::AMBER)));
 }
 
@@ -811,9 +814,9 @@ fn card_title(ui: &mut Ui, label: &str) {
     ui.label(RichText::new(label).size(15.0).strong());
 }
 
-fn mono_pill(ui: &mut Ui, text: impl Into<String>) {
+fn metric_tag(ui: &mut Ui, text: impl Into<String>) {
     Frame::new().fill(theme::SUBTLE).inner_margin(Margin::symmetric(8, 3))
-        .corner_radius(CornerRadius::same(100))
+        .corner_radius(CornerRadius::same(4))
         .show(ui, |ui| ui.label(RichText::new(text).monospace().size(11.0).color(theme::SECONDARY)));
 }
 
@@ -826,7 +829,7 @@ fn route_row(ui: &mut Ui, label: &str, device: Option<&AudioEndpointInfo>, badge
             endpoint_caption(ui, device, false, "No endpoint selected");
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            theme::pill(ui, badge, theme::SECONDARY, theme::SUBTLE);
+            theme::tag(ui, badge, theme::SECONDARY, theme::SUBTLE);
         });
     });
 }

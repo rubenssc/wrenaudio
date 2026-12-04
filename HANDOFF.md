@@ -2,10 +2,12 @@
 
 ## Last Updated
 
-- 2026-12-04 22:47 (+05:45) · Codex (Standalone)
+- 2026-12-04 22:59 (+05:45) · Codex (Standalone)
 
 ## Current Status & Recent Progress
 
+- The Windows console now uses opaque surfaces and a fixed top strip for Overview, Routing, Settings, and Pair phone. The floating glass renderer, ambient glow, and extra bottom scroll padding were removed. The Windows design spec is in `design-system/wrenaudio/MASTER.md`.
+- Windows Clippy, 31 workspace tests, and the release build passed. The binary is in `%LOCALAPPDATA%\Temp\wrenaudio-target\release\wrenaudio.exe`. Desktop control was stopped with Escape before the new build could be opened, so the previously running copy stayed in place.
 - Android Home telemetry now shows latency and audio route. Verified in connected standby in both themes, and all 13 JVM tests and the debug build passed. WrenAudio was in use on CPH2719, so the patched APK was verified on the emulator.
 - Refreshed the four 1000 × 1710 README mockups with more clearance around the native clock, Wi-Fi, and battery icons. The API 30 emulator paired with a loopback WrenAudio peer for the connected views. The screen and status-bar pixels match the captures, and the gallery fits desktop and mobile widths.
 - The user authorized agents to commit their completed, verified WrenAudio changes locally by default. `AGENTS.md` records the standing permission and the separate approval for remotes and publication.
@@ -26,6 +28,8 @@
 
 ## Modified Files
 
+- `windows/crates/wrenaudio-app/src/{main,theme,ui}.rs` — desktop navigation, window size, and opaque console styles. The old `glass_nav.rs` module was deleted.
+- `design-system/wrenaudio/MASTER.md` — Windows console layout and color tokens.
 - `android/.../ui/HomeScreen.kt`, `design-system/wrenaudio/ANDROID.md` — display and spec for Home telemetry.
 - `assets/showcase/android-*.webp` — updated Android captures and wider clearance around the status bar.
 - `README.md` — gallery and descriptive links to the full-resolution images.
@@ -40,10 +44,11 @@
 
 ## Pending Tasks
 
-1. Install the new APK when WrenAudio is idle on CPH2719. Review the redesign and navbar in dark and light themes, including the hardware blur and refraction.
-2. Verify on CPH2719 that changing quality from either app updates the other, then restore Balanced.
-3. Verify the diagnostic tone, full duplex, single-cable contention, device hotplug, and Wi-Fi reconnect.
-4. Finalize the walkthrough. Keep the repo local until the user authorizes a remote or publication.
+1. Launch the rebuilt Windows console when desktop control is available. Check the three pages and Pair phone at normal and minimum window sizes.
+2. Install the new APK when WrenAudio is idle on CPH2719. Review dark and light themes, including hardware blur and refraction.
+3. Verify on CPH2719 that changing quality from either app updates the other, then restore Balanced.
+4. Verify the diagnostic tone, full duplex, single-cable contention, device hotplug, and Wi-Fi reconnect.
+5. Finalize the walkthrough. Keep the repo local until the user authorizes a remote or publication.
 
 ## Known Issues & Blockers
 
@@ -53,5 +58,5 @@
 
 ## Next Steps for Resuming Agent
 
-1. When WrenAudio is in the foreground on CPH2719, check rapid tab changes in both themes, then review each tab and the Pair screen against `ANDROID.md`.
-2. Continue the pending hardware tests above.
+1. Use the Windows release binary from the path above to verify the new console when desktop control is available.
+2. Continue the pending phone and hardware tests above.

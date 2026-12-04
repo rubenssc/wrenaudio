@@ -7,9 +7,6 @@ mod theme;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
-#[allow(dead_code, reason = "The standalone navigation is not mounted by the console yet")]
-mod glass_nav;
-#[cfg(windows)]
 mod ui;
 
 #[cfg(windows)]
@@ -83,7 +80,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         viewport: egui::ViewportBuilder::default()
             .with_title("WrenAudio")
             .with_icon(tray::app_icon())
-            .with_inner_size([520.0, 700.0])
+            .with_inner_size([560.0, 620.0])
             .with_min_inner_size([480.0, 580.0])
             .with_visible(!minimized),
         ..Default::default()
