@@ -44,12 +44,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    let start_in_tray = std::env::args_os().skip(1).any(|arg| arg == "--minimized");
+    // Create the event before the mutex so a second launch can signal even during startup.
+    let activation = ConsoleActivation::new(windows::core::w!("Local\\WrenAudioShowConsole"))?;
     let Some(_instance) = InstanceMutex::acquire()? else {
+        if !start_in_tray {
+            activation.request()?;
+        }
         return Ok(());
     };
     init_logging();
     tracing::info!("WrenAudio starting");
-    let minimized = std::env::args_os().skip(1).any(|arg| arg == "--minimized");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .thread_name("wrenaudio-engine")
         .enable_all()
@@ -73,7 +78,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             (None, RuntimeSnapshot::offline(config, Some(error.to_string())))
         }
     };
-    let minimized = minimized || initial.config.start_minimized;
+    let minimized = start_in_tray || initial.config.start_minimized;
     let snapshots = engine.as_ref().map(WrenServer::state);
     let commands = engine.as_ref().map(WrenServer::commands);
     let options = eframe::NativeOptions {
@@ -87,9 +92,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let result = eframe::run_native(
         "WrenAudio", options,
-        Box::new(move |cc| Ok(Box::new(ui::WrenUiApp::new(
-            &cc.egui_ctx, snapshots, commands, initial, minimized,
-        )))),
+        Box::new(move |cc| {
+            let activation = activation.listen(cc.egui_ctx.clone())?;
+            Ok(Box::new(ui::WrenUiApp::new(
+                &cc.egui_ctx, snapshots, commands, initial, minimized, activation,
+            )))
+        }),
     );
     if let Some(server) = engine {
         runtime.block_on(server.shutdown());
@@ -119,5 +127,106 @@ impl InstanceMutex {
 impl Drop for InstanceMutex {
     fn drop(&mut self) {
         let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+#[cfg(windows)]
+struct ConsoleActivation(std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl ConsoleActivation {
+    fn new(name: windows::core::PCWSTR) -> windows::core::Result<Self> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows::Win32::System::Threading::CreateEventW;
+
+        let event = unsafe { CreateEventW(None, false, false, name)? };
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(event.0) }))
+    }
+
+    fn handle(&self) -> windows::Win32::Foundation::HANDLE {
+        use std::os::windows::io::AsRawHandle;
+
+        windows::Win32::Foundation::HANDLE(self.0.as_raw_handle())
+    }
+
+    fn request(&self) -> windows::core::Result<()> {
+        use windows::Win32::System::Threading::SetEvent;
+
+        unsafe { SetEvent(self.handle()) }
+    }
+
+    fn listen(
+        self,
+        ctx: egui::Context,
+    ) -> Result<ConsoleActivationListener, Box<dyn std::error::Error + Send + Sync>> {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        use windows::Win32::{
+            Foundation::{WAIT_EVENT, WAIT_OBJECT_0},
+            System::Threading::{INFINITE, WaitForMultipleObjects},
+        };
+
+        let stop = Arc::new(Self::new(windows::core::PCWSTR::null())?);
+        let pending = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let worker_pending = Arc::clone(&pending);
+        let worker = std::thread::Builder::new().name("wrenaudio-activation".into()).spawn(move || {
+            let handles = [worker_stop.handle(), self.handle()];
+            let activate = WAIT_EVENT(WAIT_OBJECT_0.0 + 1);
+            while unsafe { WaitForMultipleObjects(&handles, false, INFINITE) } == activate {
+                worker_pending.store(true, Ordering::Release);
+                // A hidden viewport does not redraw until it is made visible, just like tray Open.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.request_repaint();
+            }
+        })?;
+        Ok(ConsoleActivationListener { stop, pending, worker: Some(worker) })
+    }
+}
+
+#[cfg(windows)]
+struct ConsoleActivationListener {
+    stop: std::sync::Arc<ConsoleActivation>,
+    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl ConsoleActivationListener {
+    fn take_request(&self) -> bool {
+        self.pending.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ConsoleActivationListener {
+    fn drop(&mut self) {
+        let _ = self.stop.request();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::ConsoleActivation;
+    use windows::core::PCWSTR;
+
+    #[test]
+    fn another_launch_requests_one_console_open() {
+        use windows::Win32::{Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT}, System::Threading::WaitForSingleObject};
+
+        let name: Vec<u16> = format!("Local\\WrenAudioShowConsoleTest{}\0", std::process::id())
+            .encode_utf16()
+            .collect();
+        let name = PCWSTR::from_raw(name.as_ptr());
+        let running = ConsoleActivation::new(name).unwrap();
+        let duplicate = ConsoleActivation::new(name).unwrap();
+
+        assert_eq!(unsafe { WaitForSingleObject(running.handle(), 0) }, WAIT_TIMEOUT);
+        duplicate.request().unwrap();
+        drop(duplicate);
+        assert_eq!(unsafe { WaitForSingleObject(running.handle(), 0) }, WAIT_OBJECT_0);
+        assert_eq!(unsafe { WaitForSingleObject(running.handle(), 0) }, WAIT_TIMEOUT);
     }
 }
