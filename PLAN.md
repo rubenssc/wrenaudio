@@ -66,5 +66,6 @@
 - [x] Remove the battery percentage from Android Home telemetry and re-export the README screenshots with enough room for the native status bar. Verified connected Home in both themes, all 13 Android JVM tests, the debug APK, and the desktop and mobile gallery layouts. Installed and verified the APK on CPH2719.
 - [x] Record the initial local Git baseline on `main`. Windows Clippy, 31 tests, and the release build passed. Android’s 13 tests and the debug build passed. Generated files, including Java heap dumps, are ignored.
 - [x] Give WrenAudio agents standing permission to make focused local commits after verification. GitHub publication still requires separate authorization.
-- [ ] Address existing Rust formatting differences before submitting a PR.
-- [ ] Finalize `walkthrough.md` and prepare a GitHub publishing checklist when requested.
+- [x] Address existing Rust formatting differences (`cargo fmt --all`) so Windows CI (`cargo fmt --all -- --check`) passes cleanly on push.
+- [x] Prepare v0.1.0 GitHub Release packaging: embedded Windows app icon & version metadata (`build.rs`, `wrenaudio.rc`, `wrenaudio.ico`), Inno Setup 6 Windows installer (`packaging/windows/wrenaudio.iss`), Android release APK signing (`android/app/build.gradle.kts` + untracked keystore), local packager (`scripts/build-release.ps1`), tag-driven `.github/workflows/release.yml`, and release docs (`README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/RELEASING.md`). Verified with Windows `cargo fmt --check`, strict Clippy, 33/33 Rust tests, Windows release build, Android `testDebugUnitTest assembleRelease`, `apksigner verify`, and local `dist/v0.1.0/` packaging.
+- [ ] Finalize `walkthrough.md` and push/tag on GitHub once authorized by the user.

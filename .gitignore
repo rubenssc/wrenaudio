@@ -1,4 +1,5 @@
 # Generated & build artifacts
+dist/
 **/target/
 **/build/
 **/.gradle/
@@ -27,6 +28,7 @@ Desktop.ini
 .vscode/
 
 # Logs & runtime secrets
+android/keystore.properties
 *.log
 *.env
 .env.*

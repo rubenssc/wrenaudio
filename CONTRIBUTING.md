@@ -8,7 +8,7 @@ Thank you for your interest in contributing to **WrenAudio**!
 - `android/` — Kotlin + Jetpack Compose + C++20 Oboe/`libopus` NDK app (`dev.wrenaudio.app`)
 - `protocol/` — Shared deterministic test vectors (`test_vectors.json`)
 - `docs/` — Wire protocol spec, architecture notes, and setup guides
-- `design-system/wrenaudio/MASTER.md` — UI/UX tokens and component rules
+- `design-system/wrenaudio/` — UI/UX design guides for Windows (`MASTER.md`) and Android (`ANDROID.md`)
 
 ## Before Submitting a PR
 
@@ -25,7 +25,7 @@ Thank you for your interest in contributing to **WrenAudio**!
    cd android
    .\gradlew testDebugUnitTest assembleDebug
    ```
-4. **UI changes:** Follow `design-system/wrenaudio/MASTER.md` (token colors, no emojis as structural icons, ≥48dp Android touch targets, Dark + Light contrast parity).
+4. **UI changes:** Follow `design-system/wrenaudio/MASTER.md` (Windows) and `design-system/wrenaudio/ANDROID.md` (Android): token colors, no emojis as structural icons, ≥48dp Android touch targets, and Dark + Light contrast parity on Android.
 
 ## Licensing
 

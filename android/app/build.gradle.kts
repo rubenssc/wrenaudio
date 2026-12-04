@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     id("org.jetbrains.kotlin.plugin.compose")
@@ -6,6 +7,22 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
+
+val keystoreProperties = Properties().apply {
+    val propertiesFile = rootProject.file("keystore.properties")
+    if (propertiesFile.isFile) {
+        propertiesFile.inputStream().use { load(it) }
+    }
+}
+fun releaseSigningValue(envName: String, propertyName: String): String? =
+    (providers.environmentVariable(envName).orNull ?: keystoreProperties.getProperty(propertyName))
+        ?.takeUnless { it.isBlank() }
+
+val releaseStoreFile = releaseSigningValue("WRENAUDIO_KEYSTORE_PATH", "storeFile")
+    ?.let { rootProject.file(it) }
+val releaseStorePassword = releaseSigningValue("WRENAUDIO_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = releaseSigningValue("WRENAUDIO_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = releaseSigningValue("WRENAUDIO_KEY_PASSWORD", "keyPassword")
 
 android {
     ndkVersion = "27.2.12479018"
@@ -43,8 +60,21 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    if (releaseStoreFile?.isFile == true && releaseStorePassword != null &&
+        releaseKeyAlias != null && releaseKeyPassword != null
+    ) {
+        signingConfigs.create("release") {
+            storeFile = releaseStoreFile
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
+            isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
