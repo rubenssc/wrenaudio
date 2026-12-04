@@ -1,4 +1,4 @@
-use crate::{ConsoleWindow, theme};
+use crate::{theme, ConsoleWindow};
 use egui::Color32;
 use std::{error::Error, sync::mpsc};
 use tray_icon::{
@@ -8,18 +8,31 @@ use tray_icon::{
 use wrenaudio_net::{ConnectionStatus, OverrideMode, RuntimeSnapshot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrayState { Offline, Standby, Mic, Speaker, Duplex, Muted }
+pub enum TrayState {
+    Offline,
+    Standby,
+    Mic,
+    Speaker,
+    Duplex,
+    Muted,
+}
 
 impl TrayState {
     pub fn from_snapshot(s: &RuntimeSnapshot) -> Self {
-        if !matches!(s.connection, ConnectionStatus::Connected { .. }) { return Self::Offline; }
+        if !matches!(s.connection, ConnectionStatus::Connected { .. }) {
+            return Self::Offline;
+        }
         match (s.mic_active, s.speaker_active) {
             (true, true) => Self::Duplex,
             (true, false) => Self::Mic,
             (false, true) => Self::Speaker,
-            (false, false) if s.phone_privacy_muted
-                || s.config.mic_override == OverrideMode::Muted
-                || s.config.speaker_override == OverrideMode::Muted => Self::Muted,
+            (false, false)
+                if s.phone_privacy_muted
+                    || s.config.mic_override == OverrideMode::Muted
+                    || s.config.speaker_override == OverrideMode::Muted =>
+            {
+                Self::Muted
+            }
             _ => Self::Standby,
         }
     }
@@ -46,11 +59,17 @@ impl TrayState {
         }
     }
 
-    fn icon(self) -> Result<Icon, tray_icon::BadIcon> { Icon::from_rgba(raster(self), 32, 32) }
+    fn icon(self) -> Result<Icon, tray_icon::BadIcon> {
+        Icon::from_rgba(raster(self), 32, 32)
+    }
 }
 
 pub fn app_icon() -> egui::IconData {
-    egui::IconData { rgba: raster(TrayState::Standby), width: 32, height: 32 }
+    egui::IconData {
+        rgba: raster(TrayState::Standby),
+        width: 32,
+        height: 32,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,8 +82,11 @@ pub enum TrayAction {
     Quit,
 }
 
-const MODES: [(&str, OverrideMode); 3] =
-    [("Auto", OverrideMode::Auto), ("On", OverrideMode::ForceOn), ("Mute", OverrideMode::Muted)];
+const MODES: [(&str, OverrideMode); 3] = [
+    ("Auto", OverrideMode::Auto),
+    ("On", OverrideMode::ForceOn),
+    ("Mute", OverrideMode::Muted),
+];
 
 pub struct ConsoleTray {
     icon: TrayIcon,
@@ -87,50 +109,87 @@ impl ConsoleTray {
         let separator_a = PredefinedMenuItem::separator();
         let separator_b = PredefinedMenuItem::separator();
         let mut ids = vec![
-            (open.id().clone(), TrayAction::Open), (pair.id().clone(), TrayAction::Pair),
-            (autostart.id().clone(), TrayAction::Autostart), (quit.id().clone(), TrayAction::Quit),
+            (open.id().clone(), TrayAction::Open),
+            (pair.id().clone(), TrayAction::Pair),
+            (autostart.id().clone(), TrayAction::Autostart),
+            (quit.id().clone(), TrayAction::Quit),
         ];
         let mic = add_modes(&mic_menu, TrayAction::Mic, &mut ids)?;
         let speaker = add_modes(&speaker_menu, TrayAction::Speaker, &mut ids)?;
         menu.append_items(&[
-            &open, &separator_a, &mic_menu, &speaker_menu, &pair, &autostart, &separator_b, &quit,
+            &open,
+            &separator_a,
+            &mic_menu,
+            &speaker_menu,
+            &pair,
+            &autostart,
+            &separator_b,
+            &quit,
         ])?;
 
         let state = TrayState::Offline;
-        let icon = TrayIconBuilder::new().with_menu(Box::new(menu))
+        let icon = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
-            .with_tooltip("WrenAudio - Offline").with_icon(state.icon()?).build()?;
+            .with_tooltip("WrenAudio - Offline")
+            .with_icon(state.icon()?)
+            .build()?;
         let (send, actions) = mpsc::channel();
         let menu_tx = send.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             dispatch_menu(&ids, &menu_tx, window, event);
         }));
         TrayIconEvent::set_event_handler(Some(move |event| {
-            if matches!(event, TrayIconEvent::Click {
-                button: MouseButton::Left, button_state: MouseButtonState::Up, ..
-            }) {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            ) {
                 dispatch(&send, window, TrayAction::Open);
             }
         }));
-        Ok(Self { icon, actions, mic, speaker, autostart, state })
+        Ok(Self {
+            icon,
+            actions,
+            mic,
+            speaker,
+            autostart,
+            state,
+        })
     }
 
-    pub fn events(&self) -> Vec<TrayAction> { self.actions.try_iter().collect() }
+    pub fn events(&self) -> Vec<TrayAction> {
+        self.actions.try_iter().collect()
+    }
 
     pub fn set_state(&mut self, snapshot: &RuntimeSnapshot, autostart: bool) {
         let state = TrayState::from_snapshot(snapshot);
         if state != self.state {
-            if let Ok(icon) = state.icon() { let _ = self.icon.set_icon(Some(icon)); }
-            let _ = self.icon.set_tooltip(Some(format!("WrenAudio - {}", state.label())));
+            if let Ok(icon) = state.icon() {
+                let _ = self.icon.set_icon(Some(icon));
+            }
+            let _ = self
+                .icon
+                .set_tooltip(Some(format!("WrenAudio - {}", state.label())));
             self.state = state;
         }
-        for (options, selected) in [(&self.mic, snapshot.config.mic_override), (&self.speaker, snapshot.config.speaker_override)] {
+        for (options, selected) in [
+            (&self.mic, snapshot.config.mic_override),
+            (&self.speaker, snapshot.config.speaker_override),
+        ] {
             for (mode, item) in options {
                 let selected = *mode == selected;
-                if item.is_checked() != selected { item.set_checked(selected); }
+                if item.is_checked() != selected {
+                    item.set_checked(selected);
+                }
             }
         }
-        if self.autostart.is_checked() != autostart { self.autostart.set_checked(autostart); }
+        if self.autostart.is_checked() != autostart {
+            self.autostart.set_checked(autostart);
+        }
     }
 }
 
@@ -152,7 +211,9 @@ fn dispatch(send: &mpsc::Sender<TrayAction>, window: ConsoleWindow, action: Tray
 }
 
 fn add_modes(
-    menu: &Submenu, action: fn(OverrideMode) -> TrayAction, ids: &mut Vec<(MenuId, TrayAction)>,
+    menu: &Submenu,
+    action: fn(OverrideMode) -> TrayAction,
+    ids: &mut Vec<(MenuId, TrayAction)>,
 ) -> Result<Vec<(OverrideMode, CheckMenuItem)>, Box<dyn Error>> {
     let mut items = Vec::new();
     for (label, mode) in MODES {
@@ -171,9 +232,11 @@ fn raster(state: TrayState) -> Vec<u8> {
             let (mut r, mut g, mut b, mut hits) = (0_u16, 0_u16, 0_u16, 0_u16);
             for a in 0..4 {
                 for d in 0..4 {
-                    if let Some(color) = pixel(state, x as f32 + (a as f32 + 0.5) / 4.0,
-                        y as f32 + (d as f32 + 0.5) / 4.0)
-                    {
+                    if let Some(color) = pixel(
+                        state,
+                        x as f32 + (a as f32 + 0.5) / 4.0,
+                        y as f32 + (d as f32 + 0.5) / 4.0,
+                    ) {
                         r += u16::from(color.r());
                         g += u16::from(color.g());
                         b += u16::from(color.b());
@@ -181,7 +244,11 @@ fn raster(state: TrayState) -> Vec<u8> {
                     }
                 }
             }
-            match (r.checked_div(hits), g.checked_div(hits), b.checked_div(hits)) {
+            match (
+                r.checked_div(hits),
+                g.checked_div(hits),
+                b.checked_div(hits),
+            ) {
                 (Some(r), Some(g), Some(b)) => {
                     bytes.extend([r as u8, g as u8, b as u8, (255 * hits / 16) as u8]);
                 }
@@ -193,7 +260,9 @@ fn raster(state: TrayState) -> Vec<u8> {
 }
 
 fn pixel(state: TrayState, x: f32, y: f32) -> Option<Color32> {
-    let ellipse = |cx: f32, cy: f32, rx: f32, ry: f32| ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.0;
+    let ellipse = |cx: f32, cy: f32, rx: f32, ry: f32| {
+        ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.0
+    };
     let (accent, background) = state.colors();
     if ellipse(24.9, 24.8, 7.0, 7.0) {
         let dx = x - 24.9;
@@ -201,25 +270,42 @@ fn pixel(state: TrayState, x: f32, y: f32) -> Option<Color32> {
         let glyph = match state {
             TrayState::Offline => ellipse(24.9, 24.8, 4.1, 4.1) && !ellipse(24.9, 24.8, 2.25, 2.25),
             TrayState::Standby => ellipse(24.9, 24.8, 2.7, 2.7),
-            TrayState::Mic => dx.abs() <= 1.2 && dy.abs() <= 3.9 ||
-                dx.abs() >= 2.2 && dx.abs() <= 3.6 && dy.abs() <= 2.25,
+            TrayState::Mic => {
+                dx.abs() <= 1.2 && dy.abs() <= 3.9
+                    || dx.abs() >= 2.2 && dx.abs() <= 3.6 && dy.abs() <= 2.25
+            }
             TrayState::Speaker => (-2.4..=3.4).contains(&dx) && dy.abs() <= (3.4 - dx) * 0.63,
-            TrayState::Duplex => ((dy + 1.75).abs() <= 0.85 || (dy - 1.75).abs() <= 0.85) && dx.abs() <= 3.9,
+            TrayState::Duplex => {
+                ((dy + 1.75).abs() <= 0.85 || (dy - 1.75).abs() <= 0.85) && dx.abs() <= 3.9
+            }
             TrayState::Muted => (dx - dy).abs() <= 1.2 && dx.abs() <= 3.8 && dy.abs() <= 3.8,
         };
-        return Some(if glyph { accent } else if ellipse(24.9, 24.8, 5.9, 5.9) { background } else { theme::CANVAS });
+        return Some(if glyph {
+            accent
+        } else if ellipse(24.9, 24.8, 5.9, 5.9) {
+            background
+        } else {
+            theme::CANVAS
+        });
     }
-    if ellipse(20.3, 10.3, 0.95, 0.95) { return Some(theme::CANVAS); }
+    if ellipse(20.3, 10.3, 0.95, 0.95) {
+        return Some(theme::CANVAS);
+    }
     let beak = (23.0..=30.0).contains(&x) && (y - 11.3).abs() <= (30.0 - x) * 0.32;
     let head = ellipse(19.9, 11.5, 5.7, 5.7);
     let wing = ellipse(13.5, 17.3, 6.5, 3.7);
     let body = ellipse(13.8, 18.3, 10.0, 6.9);
     let tail = (1.1..=10.0).contains(&x) && y >= 8.3 + x * 0.6 && y <= 8.5 + x;
     let leg = (24.0..=27.5).contains(&y) && ((x - 10.0).abs() < 0.65 || (x - 14.0).abs() < 0.65);
-    if beak || leg { Some(accent) }
-    else if wing { Some(theme::SECONDARY) }
-    else if head || body || tail { Some(theme::PRIMARY) }
-    else { None }
+    if beak || leg {
+        Some(accent)
+    } else if wing {
+        Some(theme::SECONDARY)
+    } else if head || body || tail {
+        Some(theme::PRIMARY)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -235,8 +321,9 @@ mod tests {
             Win32::{
                 Foundation::{LPARAM, WPARAM},
                 UI::WindowsAndMessaging::{
-                    CreateWindowExW, DestroyWindow, GetMenuItemID, HMENU, IsWindowVisible, MSG,
-                    PM_REMOVE, PeekMessageW, SendMessageW, WINDOW_EX_STYLE, WM_COMMAND, WM_PAINT, WS_POPUP,
+                    CreateWindowExW, DestroyWindow, GetMenuItemID, IsWindowVisible, PeekMessageW,
+                    SendMessageW, HMENU, MSG, PM_REMOVE, WINDOW_EX_STYLE, WM_COMMAND, WM_PAINT,
+                    WS_POPUP,
                 },
             },
         };
@@ -246,10 +333,21 @@ mod tests {
         menu.append(&quit).unwrap();
         let native = unsafe {
             CreateWindowExW(
-                WINDOW_EX_STYLE(0), w!("STATIC"), w!("WrenAudio tray test"),
-                WS_POPUP, 0, 0, 16, 16, None, None, None, None,
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("WrenAudio tray test"),
+                WS_POPUP,
+                0,
+                0,
+                16,
+                16,
+                None,
+                None,
+                None,
+                None,
             )
-        }.unwrap();
+        }
+        .unwrap();
         let console = ConsoleWindow(NonZeroIsize::new(native.0 as isize).unwrap());
         unsafe {
             menu.attach_menu_subclass_for_hwnd(native.0 as isize);
@@ -261,10 +359,16 @@ mod tests {
 
         let (send, actions) = mpsc::channel();
         let event = MenuEvent::receiver().try_recv().unwrap();
-        dispatch_menu(&[(quit.id().clone(), TrayAction::Quit)], &send, console, event);
+        dispatch_menu(
+            &[(quit.id().clone(), TrayAction::Quit)],
+            &send,
+            console,
+            event,
+        );
 
         let mut msg = MSG::default();
-        let posted_redraw = unsafe { PeekMessageW(&mut msg, native, WM_PAINT, WM_PAINT, PM_REMOVE) };
+        let posted_redraw =
+            unsafe { PeekMessageW(&mut msg, native, WM_PAINT, WM_PAINT, PM_REMOVE) };
         let visible = unsafe { IsWindowVisible(native) };
         unsafe { DestroyWindow(native) }.unwrap();
         assert!(matches!(actions.try_recv(), Ok(TrayAction::Quit)));
@@ -274,7 +378,14 @@ mod tests {
 
     #[test]
     fn all_states_have_distinct_rgba_icons() {
-        let states = [TrayState::Offline, TrayState::Standby, TrayState::Mic, TrayState::Speaker, TrayState::Duplex, TrayState::Muted];
+        let states = [
+            TrayState::Offline,
+            TrayState::Standby,
+            TrayState::Mic,
+            TrayState::Speaker,
+            TrayState::Duplex,
+            TrayState::Muted,
+        ];
         let images: Vec<_> = states.into_iter().map(raster).collect();
         for (i, icon) in images.iter().enumerate() {
             assert_eq!(icon.len(), 4096);

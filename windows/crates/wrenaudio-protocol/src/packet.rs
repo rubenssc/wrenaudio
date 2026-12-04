@@ -71,7 +71,9 @@ pub struct AudioPacketCipher {
 
 impl AudioPacketCipher {
     pub fn new(key: &[u8; 32]) -> Self {
-        Self { cipher: ChaCha20Poly1305::new(key.into()) }
+        Self {
+            cipher: ChaCha20Poly1305::new(key.into()),
+        }
     }
 
     /// Never reuse a (key, stream_id, seq) tuple, even after stopping a stream.
@@ -82,14 +84,22 @@ impl AudioPacketCipher {
     }
 
     /// Replace `out` with the datagram, reusing its allocated capacity.
-    pub fn seal_into(&self, header: AudioPacketHeader, plaintext: &[u8], out: &mut Vec<u8>) -> Result<(), E> {
+    pub fn seal_into(
+        &self,
+        header: AudioPacketHeader,
+        plaintext: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), E> {
         header.validate(plaintext)?;
         out.clear();
         out.reserve(AudioPacketHeader::SIZE + plaintext.len() + TAG_SIZE);
         out.extend_from_slice(&header.encode());
         out.extend_from_slice(plaintext);
         let (aad, body) = out.split_at_mut(AudioPacketHeader::SIZE);
-        let Ok(tag) = self.cipher.encrypt_in_place_detached((&header.nonce()).into(), aad, body) else {
+        let Ok(tag) = self
+            .cipher
+            .encrypt_in_place_detached((&header.nonce()).into(), aad, body)
+        else {
             out.clear();
             return Err(E::InvalidPacket);
         };
@@ -98,7 +108,11 @@ impl AudioPacketCipher {
     }
 
     /// Supply the replay window for the expected direction and stream ID.
-    pub fn open(&self, replay: &mut ReplayWindow, datagram: &[u8]) -> Result<(AudioPacketHeader, Vec<u8>), E> {
+    pub fn open(
+        &self,
+        replay: &mut ReplayWindow,
+        datagram: &[u8],
+    ) -> Result<(AudioPacketHeader, Vec<u8>), E> {
         if datagram.len() < AudioPacketHeader::SIZE + TAG_SIZE {
             return Err(E::InvalidPacket);
         }
@@ -106,7 +120,8 @@ impl AudioPacketCipher {
         let seq = u64::from(header.seq);
         replay.check(seq)?;
         let (aad, body) = datagram.split_at(AudioPacketHeader::SIZE);
-        let plaintext = self.cipher
+        let plaintext = self
+            .cipher
             .decrypt((&header.nonce()).into(), Payload { msg: body, aad })
             .map_err(|_| E::DecryptionFailed)?;
         header.validate(&plaintext)?;

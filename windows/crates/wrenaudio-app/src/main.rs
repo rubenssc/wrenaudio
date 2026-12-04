@@ -23,7 +23,10 @@ fn main() {
 
 #[cfg(windows)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    use std::{net::{IpAddr, Ipv4Addr}, sync::Arc};
+    use std::{
+        net::{IpAddr, Ipv4Addr},
+        sync::Arc,
+    };
     use wrenaudio_audio::WasapiBackend;
     use wrenaudio_net::{AppConfig, ConfigStore, RuntimeSnapshot, WrenServer};
 
@@ -65,7 +68,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         config = store.load_config()?;
         let key = store.load_identity()?;
         runtime.block_on(WrenServer::bind_persisted(
-            IpAddr::V4(Ipv4Addr::UNSPECIFIED), config.clone(), key, Arc::new(WasapiBackend), store,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            config.clone(),
+            key,
+            Arc::new(WasapiBackend),
+            store,
         ))
     })();
     let (engine, initial) = match server {
@@ -75,7 +82,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Err(error) => {
             tracing::error!(%error, "background engine is offline");
-            (None, RuntimeSnapshot::offline(config, Some(error.to_string())))
+            (
+                None,
+                RuntimeSnapshot::offline(config, Some(error.to_string())),
+            )
         }
     };
     let minimized = start_in_tray || initial.config.start_minimized;
@@ -91,12 +101,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
     let result = eframe::run_native(
-        "WrenAudio", options,
+        "WrenAudio",
+        options,
         Box::new(move |cc| {
             let window = ConsoleWindow::new(cc)?;
             let activation = activation.listen(window)?;
             Ok(Box::new(ui::WrenUiApp::new(
-                &cc.egui_ctx, snapshots, commands, initial, minimized, activation, window,
+                &cc.egui_ctx,
+                snapshots,
+                commands,
+                initial,
+                minimized,
+                activation,
+                window,
             )))
         }),
     );
@@ -115,12 +132,19 @@ impl InstanceMutex {
     fn acquire() -> windows::core::Result<Option<Self>> {
         use windows::{
             core::w,
-            Win32::{Foundation::{GetLastError, ERROR_ALREADY_EXISTS}, System::Threading::CreateMutexW},
+            Win32::{
+                Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+                System::Threading::CreateMutexW,
+            },
         };
         let handle = unsafe { CreateMutexW(None, false, w!("Local\\WrenAudioSingleInstance"))? };
         let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         let instance = Self(handle);
-        if already_exists { Ok(None) } else { Ok(Some(instance)) }
+        if already_exists {
+            Ok(None)
+        } else {
+            Ok(Some(instance))
+        }
     }
 }
 
@@ -149,7 +173,9 @@ impl ConsoleWindow {
     fn wake(self, show: bool) {
         use windows::Win32::{
             Foundation::{HWND, LPARAM, WPARAM},
-            UI::WindowsAndMessaging::{IsWindowVisible, PostMessageW, SW_SHOW, ShowWindowAsync, WM_PAINT},
+            UI::WindowsAndMessaging::{
+                IsWindowVisible, PostMessageW, ShowWindowAsync, SW_SHOW, WM_PAINT,
+            },
         };
 
         let hwnd = HWND(self.0.get() as *mut _);
@@ -194,25 +220,34 @@ impl ConsoleActivation {
         self,
         window: ConsoleWindow,
     ) -> Result<ConsoleActivationListener, Box<dyn std::error::Error + Send + Sync>> {
-        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
         use windows::Win32::{
             Foundation::{WAIT_EVENT, WAIT_OBJECT_0},
-            System::Threading::{INFINITE, WaitForMultipleObjects},
+            System::Threading::{WaitForMultipleObjects, INFINITE},
         };
 
         let stop = Arc::new(Self::new(windows::core::PCWSTR::null())?);
         let pending = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let worker_pending = Arc::clone(&pending);
-        let worker = std::thread::Builder::new().name("wrenaudio-activation".into()).spawn(move || {
-            let handles = [worker_stop.handle(), self.handle()];
-            let activate = WAIT_EVENT(WAIT_OBJECT_0.0 + 1);
-            while unsafe { WaitForMultipleObjects(&handles, false, INFINITE) } == activate {
-                worker_pending.store(true, Ordering::Release);
-                window.wake(true);
-            }
-        })?;
-        Ok(ConsoleActivationListener { stop, pending, worker: Some(worker) })
+        let worker = std::thread::Builder::new()
+            .name("wrenaudio-activation".into())
+            .spawn(move || {
+                let handles = [worker_stop.handle(), self.handle()];
+                let activate = WAIT_EVENT(WAIT_OBJECT_0.0 + 1);
+                while unsafe { WaitForMultipleObjects(&handles, false, INFINITE) } == activate {
+                    worker_pending.store(true, Ordering::Release);
+                    window.wake(true);
+                }
+            })?;
+        Ok(ConsoleActivationListener {
+            stop,
+            pending,
+            worker: Some(worker),
+        })
     }
 }
 
@@ -226,7 +261,8 @@ struct ConsoleActivationListener {
 #[cfg(windows)]
 impl ConsoleActivationListener {
     fn take_request(&self) -> bool {
-        self.pending.swap(false, std::sync::atomic::Ordering::AcqRel)
+        self.pending
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
     }
 }
 
@@ -247,7 +283,10 @@ mod tests {
 
     #[test]
     fn another_launch_requests_one_console_open() {
-        use windows::Win32::{Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT}, System::Threading::WaitForSingleObject};
+        use windows::Win32::{
+            Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::WaitForSingleObject,
+        };
 
         let name: Vec<u16> = format!("Local\\WrenAudioShowConsoleTest{}\0", std::process::id())
             .encode_utf16()
@@ -256,10 +295,19 @@ mod tests {
         let running = ConsoleActivation::new(name).unwrap();
         let duplicate = ConsoleActivation::new(name).unwrap();
 
-        assert_eq!(unsafe { WaitForSingleObject(running.handle(), 0) }, WAIT_TIMEOUT);
+        assert_eq!(
+            unsafe { WaitForSingleObject(running.handle(), 0) },
+            WAIT_TIMEOUT
+        );
         duplicate.request().unwrap();
         drop(duplicate);
-        assert_eq!(unsafe { WaitForSingleObject(running.handle(), 0) }, WAIT_OBJECT_0);
-        assert_eq!(unsafe { WaitForSingleObject(running.handle(), 0) }, WAIT_TIMEOUT);
+        assert_eq!(
+            unsafe { WaitForSingleObject(running.handle(), 0) },
+            WAIT_OBJECT_0
+        );
+        assert_eq!(
+            unsafe { WaitForSingleObject(running.handle(), 0) },
+            WAIT_TIMEOUT
+        );
     }
 }

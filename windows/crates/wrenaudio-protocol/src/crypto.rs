@@ -1,6 +1,9 @@
 use crate::messages::*;
 use crate::ProtocolError as E;
-use chacha20poly1305::{aead::{Aead, Payload}, ChaCha20Poly1305, KeyInit};
+use chacha20poly1305::{
+    aead::{Aead, Payload},
+    ChaCha20Poly1305, KeyInit,
+};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
@@ -37,7 +40,8 @@ impl IdentityKeypair {
     }
 
     pub fn verify(pk: &[u8; 32], data: &[u8], sig: &[u8; 64]) -> Result<(), E> {
-        VerifyingKey::from_bytes(pk).map_err(|_| E::InvalidSignature)?
+        VerifyingKey::from_bytes(pk)
+            .map_err(|_| E::InvalidSignature)?
             .verify_strict(data, &Signature::from_bytes(sig))
             .map_err(|_| E::InvalidSignature)
     }
@@ -84,7 +88,11 @@ impl Ephemeral {
         let public = PublicKey::from(&secret).to_bytes();
         let mut nonce = [0; 16];
         OsRng.fill_bytes(&mut nonce);
-        Self { secret, public, nonce }
+        Self {
+            secret,
+            public,
+            nonce,
+        }
     }
 
     fn agree(&self, public: [u8; 32]) -> Result<Zeroizing<[u8; 32]>, E> {
@@ -146,7 +154,15 @@ impl PairingHandshake {
             phone_x25519_eph: eph.public,
             phone_nonce_16b: eph.nonce,
         };
-        Ok((PairingPhone { identity, eph, pin, expected_pc }, init))
+        Ok((
+            PairingPhone {
+                identity,
+                eph,
+                pin,
+                expected_pc,
+            },
+            init,
+        ))
     }
 
     pub fn pc_respond(
@@ -159,8 +175,12 @@ impl PairingHandshake {
         let eph = Ephemeral::generate();
         let pc_pk = identity.public_key();
         let transcript = compute_pair_transcript(
-            &init.phone_ed25519_pk, &pc_pk, &init.phone_x25519_eph, &eph.public,
-            &init.phone_nonce_16b, &eph.nonce,
+            &init.phone_ed25519_pk,
+            &pc_pk,
+            &init.phone_x25519_eph,
+            &eph.public,
+            &init.phone_nonce_16b,
+            &eph.nonce,
         );
         let shared = eph.agree(init.phone_x25519_eph)?;
         let response = PairResp {
@@ -168,14 +188,22 @@ impl PairingHandshake {
             pc_ed25519_pk: pc_pk,
             pc_x25519_eph: eph.public,
             pc_nonce_16b: eph.nonce,
-            pc_proof: mac(&pin, b"pc", &transcript, &shared).finalize().into_bytes().into(),
+            pc_proof: mac(&pin, b"pc", &transcript, &shared)
+                .finalize()
+                .into_bytes()
+                .into(),
             pc_sig: identity.sign(&[b"wrenaudio-pair-pc-v1".as_slice(), &transcript].concat()),
         };
-        Ok((PairingPc {
-            phone_pk: init.phone_ed25519_pk,
-            pc_id: fingerprint(&pc_pk),
-            transcript, shared, pin,
-        }, response))
+        Ok((
+            PairingPc {
+                phone_pk: init.phone_ed25519_pk,
+                pc_id: fingerprint(&pc_pk),
+                transcript,
+                shared,
+                pin,
+            },
+            response,
+        ))
     }
 }
 
@@ -185,19 +213,34 @@ impl PairingPhone<'_> {
             return Err(E::InvalidSignature);
         }
         let t = compute_pair_transcript(
-            &self.identity.public_key(), &resp.pc_ed25519_pk, &self.eph.public,
-            &resp.pc_x25519_eph, &self.eph.nonce, &resp.pc_nonce_16b,
+            &self.identity.public_key(),
+            &resp.pc_ed25519_pk,
+            &self.eph.public,
+            &resp.pc_x25519_eph,
+            &self.eph.nonce,
+            &resp.pc_nonce_16b,
         );
         IdentityKeypair::verify(
-            &resp.pc_ed25519_pk, &[b"wrenaudio-pair-pc-v1".as_slice(), &t].concat(), &resp.pc_sig,
+            &resp.pc_ed25519_pk,
+            &[b"wrenaudio-pair-pc-v1".as_slice(), &t].concat(),
+            &resp.pc_sig,
         )?;
         let shared = self.eph.agree(resp.pc_x25519_eph)?;
-        mac(&self.pin, b"pc", &t, &shared).verify_slice(&resp.pc_proof)
+        mac(&self.pin, b"pc", &t, &shared)
+            .verify_slice(&resp.pc_proof)
             .map_err(|_| E::InvalidProof)?;
-        Ok((AwaitPairResult(resp.pc_ed25519_pk), PairConfirm {
-            phone_proof: mac(&self.pin, b"phone", &t, &shared).finalize().into_bytes().into(),
-            phone_sig: self.identity.sign(&[b"wrenaudio-pair-phone-v1".as_slice(), &t].concat()),
-        }))
+        Ok((
+            AwaitPairResult(resp.pc_ed25519_pk),
+            PairConfirm {
+                phone_proof: mac(&self.pin, b"phone", &t, &shared)
+                    .finalize()
+                    .into_bytes()
+                    .into(),
+                phone_sig: self
+                    .identity
+                    .sign(&[b"wrenaudio-pair-phone-v1".as_slice(), &t].concat()),
+            },
+        ))
     }
 }
 
@@ -210,8 +253,15 @@ impl PairingPc {
             &confirm.phone_sig,
         )?;
         mac(&self.pin, b"phone", &self.transcript, &self.shared)
-            .verify_slice(&confirm.phone_proof).map_err(|_| E::InvalidProof)?;
-        Ok((self.phone_pk, PairResult { ok: true, pc_id: self.pc_id }))
+            .verify_slice(&confirm.phone_proof)
+            .map_err(|_| E::InvalidProof)?;
+        Ok((
+            self.phone_pk,
+            PairResult {
+                ok: true,
+                pc_id: self.pc_id,
+            },
+        ))
     }
 }
 
@@ -237,7 +287,8 @@ impl SessionKeys {
         let hkdf = Hkdf::<Sha256>::new(Some(transcript), shared);
         let key = |info: &[u8]| {
             let mut out = [0; 32];
-            hkdf.expand(info, &mut out).expect("valid HKDF output length");
+            hkdf.expand(info, &mut out)
+                .expect("valid HKDF output length");
             out
         };
         Self {
@@ -274,7 +325,14 @@ impl SessionHandshake {
             phone_x25519_eph: eph.public,
             phone_nonce_16b: eph.nonce,
         };
-        (SessionPhone { identity, expected_pc, eph }, init)
+        (
+            SessionPhone {
+                identity,
+                expected_pc,
+                eph,
+            },
+            init,
+        )
     }
 
     pub fn pc_respond(
@@ -289,19 +347,30 @@ impl SessionHandshake {
         let eph = Ephemeral::generate();
         let pc_pk = identity.public_key();
         let transcript = compute_auth_transcript(
-            &init.phone_ed25519_pk, &pc_pk, &init.phone_x25519_eph, &eph.public,
-            &init.phone_nonce_16b, &eph.nonce,
+            &init.phone_ed25519_pk,
+            &pc_pk,
+            &init.phone_x25519_eph,
+            &eph.public,
+            &init.phone_nonce_16b,
+            &eph.nonce,
         );
         let shared = eph.agree(init.phone_x25519_eph)?;
         let signature = identity.sign(&[b"wrenaudio-auth-pc-v1".as_slice(), &transcript].concat());
-        Ok((SessionPc { phone_pk: init.phone_ed25519_pk, transcript, shared }, AuthResp {
-            pc_ed25519_pk: pc_pk,
-            pc_x25519_eph: eph.public,
-            pc_nonce_16b: eph.nonce,
-            pc_sig: signature,
-            udp_port,
-            session_token_u64: OsRng.next_u64(),
-        }))
+        Ok((
+            SessionPc {
+                phone_pk: init.phone_ed25519_pk,
+                transcript,
+                shared,
+            },
+            AuthResp {
+                pc_ed25519_pk: pc_pk,
+                pc_x25519_eph: eph.public,
+                pc_nonce_16b: eph.nonce,
+                pc_sig: signature,
+                udp_port,
+                session_token_u64: OsRng.next_u64(),
+            },
+        ))
     }
 }
 
@@ -311,16 +380,27 @@ impl SessionPhone<'_> {
             return Err(E::UnpairedDevice);
         }
         let h = compute_auth_transcript(
-            &self.identity.public_key(), &resp.pc_ed25519_pk, &self.eph.public,
-            &resp.pc_x25519_eph, &self.eph.nonce, &resp.pc_nonce_16b,
+            &self.identity.public_key(),
+            &resp.pc_ed25519_pk,
+            &self.eph.public,
+            &resp.pc_x25519_eph,
+            &self.eph.nonce,
+            &resp.pc_nonce_16b,
         );
         IdentityKeypair::verify(
-            &resp.pc_ed25519_pk, &[b"wrenaudio-auth-pc-v1".as_slice(), &h].concat(), &resp.pc_sig,
+            &resp.pc_ed25519_pk,
+            &[b"wrenaudio-auth-pc-v1".as_slice(), &h].concat(),
+            &resp.pc_sig,
         )?;
         let shared = self.eph.agree(resp.pc_x25519_eph)?;
-        Ok((SessionKeys::derive(&h, &shared), AuthFinish {
-            phone_sig: self.identity.sign(&[b"wrenaudio-auth-phone-v1".as_slice(), &h].concat()),
-        }))
+        Ok((
+            SessionKeys::derive(&h, &shared),
+            AuthFinish {
+                phone_sig: self
+                    .identity
+                    .sign(&[b"wrenaudio-auth-phone-v1".as_slice(), &h].concat()),
+            },
+        ))
     }
 }
 
@@ -389,12 +469,22 @@ impl ControlCipher {
 
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, E> {
         let seq = self.next_send.ok_or(E::InvalidPacket)?;
-        let len = u32::try_from(plaintext.len()).ok().and_then(|n| n.checked_add(16))
+        let len = u32::try_from(plaintext.len())
+            .ok()
+            .and_then(|n| n.checked_add(16))
             .ok_or(E::InvalidPacket)?;
         let aad = seq.to_be_bytes();
         let mut nonce = [0; 12];
         nonce[4..].copy_from_slice(&aad);
-        let body = self.send.encrypt((&nonce).into(), Payload { msg: plaintext, aad: &aad })
+        let body = self
+            .send
+            .encrypt(
+                (&nonce).into(),
+                Payload {
+                    msg: plaintext,
+                    aad: &aad,
+                },
+            )
             .map_err(|_| E::InvalidPacket)?;
         let mut frame = Vec::new();
         frame.extend(aad);
@@ -423,7 +513,15 @@ impl ControlCipher {
         }
         let mut nonce = [0; 12];
         nonce[4..].copy_from_slice(aad);
-        let plaintext = self.receive.decrypt((&nonce).into(), Payload { msg: &frame[12..], aad })
+        let plaintext = self
+            .receive
+            .decrypt(
+                (&nonce).into(),
+                Payload {
+                    msg: &frame[12..],
+                    aad,
+                },
+            )
             .map_err(|_| E::DecryptionFailed)?;
         self.next_receive = seq.checked_add(1);
         Ok(plaintext)

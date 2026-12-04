@@ -1,9 +1,15 @@
 use crate::{
-    handshake, udp::{AudioStats, MicRoute, PlaneCommand, SpeakerRoute, UdpPlane},
+    handshake,
+    udp::{AudioStats, MicRoute, PlaneCommand, SpeakerRoute, UdpPlane},
     AppConfig, ConfigStore, DiscoveryAdvertiser, NetError, OverrideMode, PairedPhone,
 };
 use rand::{rngs::OsRng, Rng};
-use std::{io, net::{IpAddr, Ipv4Addr, SocketAddr}, sync::Arc, time::{Duration, Instant}};
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::{
     net::{tcp::OwnedWriteHalf, TcpListener, TcpStream, UdpSocket},
     sync::{mpsc, oneshot, watch, Semaphore},
@@ -13,9 +19,7 @@ use wrenaudio_audio::{
     ActivityMonitorConfig, ActivityMonitorHandle, AudioBackend, AudioEndpointInfo, AudioError,
     EndpointFlow, SpeakerSource, StreamActivityEvent,
 };
-use wrenaudio_protocol::{
-    ControlCipher, ControlMessage, IdentityKeypair, PairingUri, SessionKeys,
-};
+use wrenaudio_protocol::{ControlCipher, ControlMessage, IdentityKeypair, PairingUri, SessionKeys};
 
 const PAIR_LIFETIME: Duration = Duration::from_secs(120);
 
@@ -24,7 +28,10 @@ pub enum ConnectionStatus {
     #[default]
     Offline,
     Listening,
-    Connected { phone_id: String, phone_name: String },
+    Connected {
+        phone_id: String,
+        phone_name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,17 +67,39 @@ pub struct RuntimeSnapshot {
 impl RuntimeSnapshot {
     pub fn resolved_audio_endpoints(&self, config: &AppConfig) -> [Option<&AudioEndpointInfo>; 4] {
         let routes = Routes::resolve(config, &self.endpoints);
-        [routes.mic_render, routes.mic_capture, routes.speaker_render, routes.speaker_capture]
-            .map(|id| self.endpoints.iter().find(|endpoint| Some(&endpoint.id) == id.as_ref()))
+        [
+            routes.mic_render,
+            routes.mic_capture,
+            routes.speaker_render,
+            routes.speaker_capture,
+        ]
+        .map(|id| {
+            self.endpoints
+                .iter()
+                .find(|endpoint| Some(&endpoint.id) == id.as_ref())
+        })
     }
 
     pub fn offline(config: AppConfig, last_error: Option<String>) -> Self {
         Self {
-            connection: ConnectionStatus::Offline, pairing: None, config, endpoints: Vec::new(),
-            pc_id: String::new(), rtt_ms: None, jitter_ms: 0.0, loss_pct: 0.0, mic_active: false,
-            speaker_active: false, testing_speaker: false, mic_level: 0.0, speaker_level: 0.0,
+            connection: ConnectionStatus::Offline,
+            pairing: None,
+            config,
+            endpoints: Vec::new(),
+            pc_id: String::new(),
+            rtt_ms: None,
+            jitter_ms: 0.0,
+            loss_pct: 0.0,
+            mic_active: false,
+            speaker_active: false,
+            testing_speaker: false,
+            mic_level: 0.0,
+            speaker_level: 0.0,
             phone_privacy_muted: false,
-            phone_battery_pct: None, phone_charging: false, phone_route: None, routing_note: None,
+            phone_battery_pct: None,
+            phone_charging: false,
+            phone_route: None,
+            routing_note: None,
             last_error,
         }
     }
@@ -97,14 +126,19 @@ struct ToneSpeakerSource {
 
 impl ToneSpeakerSource {
     fn new(started_at: Instant) -> Self {
-        Self { started_at, position: 0 }
+        Self {
+            started_at,
+            position: 0,
+        }
     }
 
     fn frame_at(&mut self, now: Instant) -> Option<Vec<i16>> {
         const FRAME: usize = 240;
         const WARMUP: usize = 60 * FRAME;
         const TONE: usize = 200 * FRAME;
-        if self.position >= WARMUP + TONE || now < self.started_at + Duration::from_millis((self.position / 48) as u64) {
+        if self.position >= WARMUP + TONE
+            || now < self.started_at + Duration::from_millis((self.position / 48) as u64)
+        {
             return None;
         }
         let mut samples = Vec::with_capacity(2 * FRAME);
@@ -141,21 +175,30 @@ pub struct WrenServer {
 
 impl WrenServer {
     pub async fn bind(
-        ip: IpAddr, config: AppConfig, identity: IdentityKeypair, backend: Arc<dyn AudioBackend>,
+        ip: IpAddr,
+        config: AppConfig,
+        identity: IdentityKeypair,
+        backend: Arc<dyn AudioBackend>,
     ) -> Result<Self, NetError> {
         Self::start(ip, config, identity, backend, None).await
     }
 
     pub async fn bind_persisted(
-        ip: IpAddr, config: AppConfig, identity: IdentityKeypair, backend: Arc<dyn AudioBackend>,
+        ip: IpAddr,
+        config: AppConfig,
+        identity: IdentityKeypair,
+        backend: Arc<dyn AudioBackend>,
         store: ConfigStore,
     ) -> Result<Self, NetError> {
         Self::start(ip, config, identity, backend, Some(store)).await
     }
 
     async fn start(
-        ip: IpAddr, mut config: AppConfig, identity: IdentityKeypair,
-        backend: Arc<dyn AudioBackend>, store: Option<ConfigStore>,
+        ip: IpAddr,
+        mut config: AppConfig,
+        identity: IdentityKeypair,
+        backend: Arc<dyn AudioBackend>,
+        store: Option<ConfigStore>,
     ) -> Result<Self, NetError> {
         config.normalize();
         let listener = TcpListener::bind(SocketAddr::new(ip, config.tcp_port)).await?;
@@ -173,32 +216,69 @@ impl WrenServer {
         let (stop, shutdown) = oneshot::channel();
         let (activity_tx, activity_rx) = crossbeam_channel::bounded(64);
         let mut actor = Actor {
-            snapshot, store, backend, identity: Arc::new(identity), socket, tcp_addr, udp_addr,
-            bus, publish, activity_tx, activity_rx, monitor: None, advertising: None,
-            pairing: None, connection: None, mic_demand: false, speaker_demand: false,
-            speaker_volume: (1.0, false), test_tone_until: None, epoch: Instant::now(),
+            snapshot,
+            store,
+            backend,
+            identity: Arc::new(identity),
+            socket,
+            tcp_addr,
+            udp_addr,
+            bus,
+            publish,
+            activity_tx,
+            activity_rx,
+            monitor: None,
+            advertising: None,
+            pairing: None,
+            connection: None,
+            mic_demand: false,
+            speaker_demand: false,
+            speaker_volume: (1.0, false),
+            test_tone_until: None,
+            epoch: Instant::now(),
         };
         actor.refresh_endpoints();
         actor.refresh_advertising();
         actor.publish_snapshot();
         let task = tokio::spawn(actor.run(listener, incoming, events, shutdown));
-        Ok(Self { tcp_addr, udp_addr, state, commands, stop: Some(stop), task: Some(task) })
+        Ok(Self {
+            tcp_addr,
+            udp_addr,
+            state,
+            commands,
+            stop: Some(stop),
+            task: Some(task),
+        })
     }
 
-    pub fn tcp_addr(&self) -> SocketAddr { self.tcp_addr }
-    pub fn udp_addr(&self) -> SocketAddr { self.udp_addr }
-    pub fn state(&self) -> watch::Receiver<RuntimeSnapshot> { self.state.clone() }
-    pub fn commands(&self) -> mpsc::Sender<AppCommand> { self.commands.clone() }
+    pub fn tcp_addr(&self) -> SocketAddr {
+        self.tcp_addr
+    }
+    pub fn udp_addr(&self) -> SocketAddr {
+        self.udp_addr
+    }
+    pub fn state(&self) -> watch::Receiver<RuntimeSnapshot> {
+        self.state.clone()
+    }
+    pub fn commands(&self) -> mpsc::Sender<AppCommand> {
+        self.commands.clone()
+    }
 
     pub async fn shutdown(mut self) {
-        if let Some(stop) = self.stop.take() { let _ = stop.send(()); }
-        if let Some(task) = self.task.take() { let _ = task.await; }
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
     }
 }
 
 impl Drop for WrenServer {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() { let _ = stop.send(()); }
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
     }
 }
 
@@ -225,7 +305,11 @@ pub(crate) struct PendingSession {
 
 pub(crate) enum Internal {
     PairOffer(oneshot::Sender<Option<PairOffer>>),
-    CommitPair { nonce: u64, phone: PairedPhone, reply: oneshot::Sender<Result<(), NetError>> },
+    CommitPair {
+        nonce: u64,
+        phone: PairedPhone,
+        reply: oneshot::Sender<Result<(), NetError>>,
+    },
     Lookup([u8; 32], oneshot::Sender<bool>),
     Connected(Box<PendingSession>),
     Control(u64, ControlMessage),
@@ -252,32 +336,56 @@ struct Connection {
 
 impl Connection {
     fn new(pending: PendingSession, bus: mpsc::Sender<Internal>) -> Self {
-        let PendingSession { stream, remote, phone_key, token, keys } = pending;
+        let PendingSession {
+            stream,
+            remote,
+            phone_key,
+            token,
+            keys,
+        } = pending;
         let id = OsRng.gen();
         let (mut reader, writer) = stream.into_split();
         let mut receive = ControlCipher::new(&keys.k_ctrl_s2c, &keys.k_ctrl_c2s);
         let reader_task = tokio::spawn(async move {
             while let Ok(message) = handshake::read_control(&mut reader, &mut receive).await {
-                if bus.send(Internal::Control(id, message)).await.is_err() { return; }
+                if bus.send(Internal::Control(id, message)).await.is_err() {
+                    return;
+                }
             }
             let _ = bus.send(Internal::Disconnected(id)).await;
         });
         let cipher = ControlCipher::new(&keys.k_ctrl_s2c, &keys.k_ctrl_c2s);
         Self {
-            id, phone_key, remote_ip: remote.ip(), token, keys, writer, cipher, reader_task,
-            plane: None, mic_id: None, speaker_id: None, next_id: Some(1),
-            last_ping: Instant::now(), pending_ping: None, audio_quality_control: false,
+            id,
+            phone_key,
+            remote_ip: remote.ip(),
+            token,
+            keys,
+            writer,
+            cipher,
+            reader_task,
+            plane: None,
+            mic_id: None,
+            speaker_id: None,
+            next_id: Some(1),
+            last_ping: Instant::now(),
+            pending_ping: None,
+            audio_quality_control: false,
         }
     }
 
     fn stream_id(&mut self) -> Result<u16, NetError> {
-        let id = self.next_id.ok_or(NetError::Config("stream IDs exhausted; reconnect"))?;
+        let id = self
+            .next_id
+            .ok_or(NetError::Config("stream IDs exhausted; reconnect"))?;
         self.next_id = id.checked_add(1);
         Ok(id)
     }
 
     fn plane(&mut self, udp: &Arc<UdpSocket>) -> &UdpPlane {
-        self.plane.get_or_insert_with(|| UdpPlane::spawn(Arc::clone(udp), self.remote_ip, self.token, &self.keys))
+        self.plane.get_or_insert_with(|| {
+            UdpPlane::spawn(Arc::clone(udp), self.remote_ip, self.token, &self.keys)
+        })
     }
 
     async fn send(&mut self, message: ControlMessage) -> Result<(), NetError> {
@@ -286,7 +394,9 @@ impl Connection {
 
     async fn stop_mic(&mut self) -> Result<(), NetError> {
         if let Some(stream_id) = self.mic_id.take() {
-            if let Some(plane) = &self.plane { plane.send(PlaneCommand::Mic(None)); }
+            if let Some(plane) = &self.plane {
+                plane.send(PlaneCommand::Mic(None));
+            }
             self.send(ControlMessage::StopMic { stream_id }).await?;
         }
         Ok(())
@@ -294,7 +404,9 @@ impl Connection {
 
     async fn stop_speaker(&mut self) -> Result<(), NetError> {
         if let Some(stream_id) = self.speaker_id.take() {
-            if let Some(plane) = &self.plane { plane.send(PlaneCommand::Speaker(None)); }
+            if let Some(plane) = &self.plane {
+                plane.send(PlaneCommand::Speaker(None));
+            }
             self.send(ControlMessage::StopSpeaker { stream_id }).await?;
             tracing::info!(stream_id, "Sent StopSpeaker");
         }
@@ -302,12 +414,16 @@ impl Connection {
     }
 
     fn stop_idle_plane(&mut self) {
-        if self.mic_id.is_none() && self.speaker_id.is_none() { self.plane = None; }
+        if self.mic_id.is_none() && self.speaker_id.is_none() {
+            self.plane = None;
+        }
     }
 }
 
 impl Drop for Connection {
-    fn drop(&mut self) { self.reader_task.abort(); }
+    fn drop(&mut self) {
+        self.reader_task.abort();
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -324,11 +440,17 @@ impl Routes {
             opt.as_ref()
                 .filter(|id| {
                     id.is_empty()
-                        || endpoints.iter().any(|e| e.id == **id && flow.is_none_or(|f| e.flow == f))
+                        || endpoints
+                            .iter()
+                            .any(|e| e.id == **id && flow.is_none_or(|f| e.flow == f))
                 })
                 .cloned()
         };
-        let first = |flow| endpoints.iter().find(|e| e.flow == flow && e.is_virtual_hint);
+        let first = |flow| {
+            endpoints
+                .iter()
+                .find(|e| e.flow == flow && e.is_virtual_hint)
+        };
         let mic_render = valid(&config.mic_render_endpoint_id, Some(EndpointFlow::Render))
             .or_else(|| first(EndpointFlow::Render).map(|e| e.id.clone()));
         let mic_capture = valid(&config.mic_capture_endpoint_id, Some(EndpointFlow::Capture))
@@ -336,25 +458,49 @@ impl Routes {
         let other_render = |e: &&AudioEndpointInfo| {
             e.flow == EndpointFlow::Render && Some(&e.id) != mic_render.as_ref()
         };
-        let speaker_render = valid(&config.speaker_render_endpoint_id, Some(EndpointFlow::Render))
-            .or_else(|| {
-                endpoints.iter().find(|e| other_render(e) && e.is_virtual_hint).map(|e| e.id.clone())
-            })
-            .or_else(|| {
-                endpoints.iter().find(|e| other_render(e) && e.is_default).map(|e| e.id.clone())
-            })
-            .or_else(|| mic_render.as_ref().filter(|id| !id.is_empty()).cloned())
-            .or_else(|| {
-                endpoints.iter().find(|e| e.flow == EndpointFlow::Render && e.channels <= 2).map(|e| e.id.clone())
-            })
-            .or_else(|| endpoints.iter().find(|e| e.flow == EndpointFlow::Render).map(|e| e.id.clone()));
-        let speaker_capture = valid(&config.speaker_capture_endpoint_id, None)
-            .or_else(|| speaker_render.clone());
-        Self { mic_render, mic_capture, speaker_render, speaker_capture }
+        let speaker_render = valid(
+            &config.speaker_render_endpoint_id,
+            Some(EndpointFlow::Render),
+        )
+        .or_else(|| {
+            endpoints
+                .iter()
+                .find(|e| other_render(e) && e.is_virtual_hint)
+                .map(|e| e.id.clone())
+        })
+        .or_else(|| {
+            endpoints
+                .iter()
+                .find(|e| other_render(e) && e.is_default)
+                .map(|e| e.id.clone())
+        })
+        .or_else(|| mic_render.as_ref().filter(|id| !id.is_empty()).cloned())
+        .or_else(|| {
+            endpoints
+                .iter()
+                .find(|e| e.flow == EndpointFlow::Render && e.channels <= 2)
+                .map(|e| e.id.clone())
+        })
+        .or_else(|| {
+            endpoints
+                .iter()
+                .find(|e| e.flow == EndpointFlow::Render)
+                .map(|e| e.id.clone())
+        });
+        let speaker_capture =
+            valid(&config.speaker_capture_endpoint_id, None).or_else(|| speaker_render.clone());
+        Self {
+            mic_render,
+            mic_capture,
+            speaker_render,
+            speaker_capture,
+        }
     }
 
     fn shares_cable(&self) -> bool {
-        self.speaker_capture.as_deref().is_some_and(|id| !id.is_empty())
+        self.speaker_capture
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
             && (self.mic_render == self.speaker_capture || self.mic_capture == self.speaker_capture)
     }
 }
@@ -384,8 +530,11 @@ struct Actor {
 
 impl Actor {
     async fn run(
-        mut self, listener: TcpListener, mut incoming: mpsc::Receiver<AppCommand>,
-        mut events: mpsc::Receiver<Internal>, mut shutdown: oneshot::Receiver<()>,
+        mut self,
+        listener: TcpListener,
+        mut incoming: mpsc::Receiver<AppCommand>,
+        mut events: mpsc::Receiver<Internal>,
+        mut shutdown: oneshot::Receiver<()>,
     ) {
         let handshakes = Arc::new(Semaphore::new(16));
         let mut tick = tokio::time::interval(Duration::from_millis(30));
@@ -438,10 +587,15 @@ impl Actor {
 
     fn refresh_advertising(&mut self) {
         self.advertising = None;
-        if self.tcp_addr.ip().is_loopback() { return; }
+        if self.tcp_addr.ip().is_loopback() {
+            return;
+        }
         match DiscoveryAdvertiser::start(
-            &self.snapshot.config.pc_name, &self.snapshot.pc_id, self.tcp_addr.port(),
-            self.udp_addr.port(), self.tcp_addr.ip(),
+            &self.snapshot.config.pc_name,
+            &self.snapshot.pc_id,
+            self.tcp_addr.port(),
+            self.udp_addr.port(),
+            self.tcp_addr.ip(),
         ) {
             Ok(ads) => self.advertising = Some(ads),
             Err(error) => tracing::warn!(%error, "mDNS unavailable"),
@@ -468,7 +622,9 @@ impl Actor {
         }
         let routes = self.routes();
         let endpoint_name = |id: Option<&str>| {
-            self.snapshot.endpoints.iter()
+            self.snapshot
+                .endpoints
+                .iter()
                 .find(|endpoint| Some(endpoint.id.as_str()) == id)
                 .map(|endpoint| endpoint.name.as_str())
         };
@@ -496,13 +652,18 @@ impl Actor {
             speaker_silence_timeout_ms: cfg.speaker_idle_timeout_ms,
             ..ActivityMonitorConfig::default()
         };
-        match self.backend.start_activity_monitor(config, self.activity_tx.clone()) {
+        match self
+            .backend
+            .start_activity_monitor(config, self.activity_tx.clone())
+        {
             Ok(monitor) => self.monitor = Some(monitor),
             Err(error) => self.snapshot.last_error = Some(error.to_string()),
         }
     }
 
-    fn routes(&self) -> Routes { Routes::resolve(&self.snapshot.config, &self.snapshot.endpoints) }
+    fn routes(&self) -> Routes {
+        Routes::resolve(&self.snapshot.config, &self.snapshot.endpoints)
+    }
 
     fn disconnect(&mut self) {
         if let Some(conn) = &self.connection {
@@ -524,21 +685,46 @@ impl Actor {
         self.snapshot.pairing = self.pairing.as_ref().map(|lease| {
             let ttl = lease.expires.saturating_duration_since(Instant::now());
             PairingStatus {
-                uri: lease.uri.clone(), pin: lease.offer.pin.clone(),
+                uri: lease.uri.clone(),
+                pin: lease.offer.pin.clone(),
                 remaining_seconds: ttl.as_millis().div_ceil(1000) as u64,
             }
         });
         self.snapshot.mic_active = self.connection.as_ref().is_some_and(|c| c.mic_id.is_some());
-        self.snapshot.speaker_active = self.connection.as_ref().is_some_and(|c| c.speaker_id.is_some());
+        self.snapshot.speaker_active = self
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.speaker_id.is_some());
         self.snapshot.testing_speaker = self.test_tone_until.is_some();
-        let stats = self.connection.as_ref().and_then(|c| c.plane.as_ref())
+        let stats = self
+            .connection
+            .as_ref()
+            .and_then(|c| c.plane.as_ref())
             .map_or_else(AudioStats::default, UdpPlane::stats);
-        self.snapshot.mic_level = if self.snapshot.mic_active { stats.mic_level } else { 0.0 };
-        self.snapshot.speaker_level = if self.snapshot.speaker_active { stats.speaker_level } else { 0.0 };
-        self.snapshot.jitter_ms = if self.snapshot.mic_active { stats.jitter_ms } else { 0.0 };
-        self.snapshot.loss_pct = if self.snapshot.mic_active { stats.loss_pct } else { 0.0 };
+        self.snapshot.mic_level = if self.snapshot.mic_active {
+            stats.mic_level
+        } else {
+            0.0
+        };
+        self.snapshot.speaker_level = if self.snapshot.speaker_active {
+            stats.speaker_level
+        } else {
+            0.0
+        };
+        self.snapshot.jitter_ms = if self.snapshot.mic_active {
+            stats.jitter_ms
+        } else {
+            0.0
+        };
+        self.snapshot.loss_pct = if self.snapshot.mic_active {
+            stats.loss_pct
+        } else {
+            0.0
+        };
         self.publish.send_if_modified(|current| {
-            if *current == self.snapshot { return false; }
+            if *current == self.snapshot {
+                return false;
+            }
             current.clone_from(&self.snapshot);
             true
         });
@@ -552,17 +738,29 @@ impl Actor {
         let pin = format!("{:06}", OsRng.gen_range(0..1_000_000));
         let name = self.snapshot.config.pc_name.clone();
         let uri = PairingUri {
-            ip, port: self.tcp_addr.port(), pk: self.identity.public_key(),
-            pin: pin.clone(), name: name.clone(),
-        }.to_string();
+            ip,
+            port: self.tcp_addr.port(),
+            pk: self.identity.public_key(),
+            pin: pin.clone(),
+            name: name.clone(),
+        }
+        .to_string();
         self.pairing = Some(PairLease {
-            uri, offer: PairOffer { nonce: OsRng.gen(), pin, name },
-            expires: Instant::now() + PAIR_LIFETIME, attempts: 0,
+            uri,
+            offer: PairOffer {
+                nonce: OsRng.gen(),
+                pin,
+                name,
+            },
+            expires: Instant::now() + PAIR_LIFETIME,
+            attempts: 0,
         });
     }
 
     fn save(&mut self, config: AppConfig) -> Result<(), NetError> {
-        if let Some(store) = &self.store { store.save_config(&config)?; }
+        if let Some(store) = &self.store {
+            store.save_config(&config)?;
+        }
         self.snapshot.config = config;
         Ok(())
     }
@@ -576,7 +774,9 @@ impl Actor {
             if old_routes.mic_render != new_routes.mic_render {
                 conn.stop_mic().await?;
             }
-            if old_routes.speaker_capture != new_routes.speaker_capture && self.test_tone_until.is_none() {
+            if old_routes.speaker_capture != new_routes.speaker_capture
+                && self.test_tone_until.is_none()
+            {
                 conn.stop_speaker().await?;
             }
         }
@@ -584,8 +784,14 @@ impl Actor {
     }
 
     async fn on_command(&mut self, command: AppCommand) -> Result<(), NetError> {
-        if matches!(command, AppCommand::StartPairing) { self.new_pairing(); return Ok(()); }
-        if matches!(command, AppCommand::CancelPairing) { self.pairing = None; return Ok(()); }
+        if matches!(command, AppCommand::StartPairing) {
+            self.new_pairing();
+            return Ok(());
+        }
+        if matches!(command, AppCommand::CancelPairing) {
+            self.pairing = None;
+            return Ok(());
+        }
         if matches!(command, AppCommand::RefreshEndpoints) {
             self.snapshot.last_error = None;
             self.refresh_endpoints();
@@ -600,7 +806,9 @@ impl Actor {
                 next.mic_capture_endpoint_id = None;
                 next.speaker_render_endpoint_id = None;
                 next.speaker_capture_endpoint_id = None;
-                if old.mic_render_endpoint_id.as_deref() == Some("") && next.mic_override == OverrideMode::Muted {
+                if old.mic_render_endpoint_id.as_deref() == Some("")
+                    && next.mic_override == OverrideMode::Muted
+                {
                     next.mic_override = OverrideMode::Auto;
                 }
                 if (old.speaker_render_endpoint_id.as_deref() == Some("")
@@ -612,7 +820,8 @@ impl Actor {
             }
             AppCommand::TestSpeakerTone => {
                 let Some(conn) = &mut self.connection else {
-                    self.snapshot.last_error = Some("Connect a phone before testing speaker.".into());
+                    self.snapshot.last_error =
+                        Some("Connect a phone before testing speaker.".into());
                     return Ok(());
                 };
                 conn.stop_speaker().await?;
@@ -637,7 +846,9 @@ impl Actor {
             self.snapshot.last_error = Some(error.to_string());
             return Ok(());
         }
-        if old.pc_name != next.pc_name { self.refresh_advertising(); }
+        if old.pc_name != next.pc_name {
+            self.refresh_advertising();
+        }
         if old.mic_capture_endpoint_id != next.mic_capture_endpoint_id
             || old.speaker_render_endpoint_id != next.speaker_render_endpoint_id
             || old.mic_render_endpoint_id != next.mic_render_endpoint_id
@@ -646,7 +857,11 @@ impl Actor {
         {
             self.restart_monitor();
         }
-        if self.connection.as_ref().is_some_and(|c| self.phone(c.phone_key).is_none()) {
+        if self
+            .connection
+            .as_ref()
+            .is_some_and(|c| self.phone(c.phone_key).is_none())
+        {
             self.disconnect();
             return Ok(());
         }
@@ -655,28 +870,39 @@ impl Actor {
             if codec_changed || old.mic_render_endpoint_id != next.mic_render_endpoint_id {
                 conn.stop_mic().await?;
             }
-            if codec_changed || old.speaker_render_endpoint_id != next.speaker_render_endpoint_id
+            if codec_changed
+                || old.speaker_render_endpoint_id != next.speaker_render_endpoint_id
                 || old.speaker_capture_endpoint_id != next.speaker_capture_endpoint_id
             {
                 conn.stop_speaker().await?;
             }
             if codec_changed && conn.audio_quality_control {
-                conn.send(ControlMessage::AudioQuality { codec: next.codec_preset }).await?;
+                conn.send(ControlMessage::AudioQuality {
+                    codec: next.codec_preset,
+                })
+                .await?;
             }
             if (old.mic_gain_db, old.noise_suppression, old.noise_gate_db)
                 != (next.mic_gain_db, next.noise_suppression, next.noise_gate_db)
             {
                 conn.send(ControlMessage::SetMicConfig {
-                    gain_db: next.mic_gain_db, noise_suppression: next.noise_suppression,
+                    gain_db: next.mic_gain_db,
+                    noise_suppression: next.noise_suppression,
                     noise_gate_db: next.noise_gate_db,
-                }).await?;
+                })
+                .await?;
                 if let Some(plane) = &conn.plane {
-                    plane.send(PlaneCommand::MicConfig(next.mic_gain_db, next.noise_gate_db, next.noise_suppression));
+                    plane.send(PlaneCommand::MicConfig(
+                        next.mic_gain_db,
+                        next.noise_gate_db,
+                        next.noise_suppression,
+                    ));
                 }
             }
             if !old.sync_speaker_volume && next.sync_speaker_volume {
                 let (volume, muted) = self.speaker_volume;
-                conn.send(ControlMessage::SetSpeakerVolume { volume, muted }).await?;
+                conn.send(ControlMessage::SetSpeakerVolume { volume, muted })
+                    .await?;
             }
         }
         if let Some(old_routes) = pre_auto_routes {
@@ -687,31 +913,53 @@ impl Actor {
     }
 
     fn phone(&self, key: [u8; 32]) -> Option<&PairedPhone> {
-        self.snapshot.config.paired_phones.iter().find(|phone| phone.public_key() == Some(key))
+        self.snapshot
+            .config
+            .paired_phones
+            .iter()
+            .find(|phone| phone.public_key() == Some(key))
     }
 
     async fn on_internal(&mut self, event: Internal) -> Result<(), NetError> {
         match event {
             Internal::PairOffer(reply) => {
-                let offer = self.pairing.as_mut().filter(|lease| Instant::now() < lease.expires && lease.attempts < 8);
+                let offer = self
+                    .pairing
+                    .as_mut()
+                    .filter(|lease| Instant::now() < lease.expires && lease.attempts < 8);
                 let _ = reply.send(offer.map(|lease| {
                     lease.attempts += 1;
-                    PairOffer { nonce: lease.offer.nonce, pin: lease.offer.pin.clone(), name: lease.offer.name.clone() }
+                    PairOffer {
+                        nonce: lease.offer.nonce,
+                        pin: lease.offer.pin.clone(),
+                        name: lease.offer.name.clone(),
+                    }
                 }));
             }
-            Internal::CommitPair { nonce, phone, reply } => {
-                if self.pairing.as_ref().is_some_and(|lease| lease.offer.nonce == nonce && Instant::now() < lease.expires) {
+            Internal::CommitPair {
+                nonce,
+                phone,
+                reply,
+            } => {
+                if self.pairing.as_ref().is_some_and(|lease| {
+                    lease.offer.nonce == nonce && Instant::now() < lease.expires
+                }) {
                     let mut next = self.snapshot.config.clone();
-                    next.paired_phones.retain(|existing| existing.id != phone.id);
+                    next.paired_phones
+                        .retain(|existing| existing.id != phone.id);
                     next.paired_phones.push(phone);
                     let result = self.save(next);
-                    if result.is_ok() { self.pairing = None; }
+                    if result.is_ok() {
+                        self.pairing = None;
+                    }
                     let _ = reply.send(result);
                 } else {
                     let _ = reply.send(Err(NetError::PairingUnavailable));
                 }
             }
-            Internal::Lookup(key, reply) => { let _ = reply.send(self.phone(key).is_some()); }
+            Internal::Lookup(key, reply) => {
+                let _ = reply.send(self.phone(key).is_some());
+            }
             Internal::Connected(pending) => {
                 if self.connection.is_none() {
                     if let Some(phone) = self.phone(pending.phone_key) {
@@ -719,7 +967,8 @@ impl Actor {
                         let remote_ip = conn.writer.peer_addr().ok().map(|addr| addr.ip());
                         tracing::info!(phone = %phone.name, ?remote_ip, "Phone connected and authenticated");
                         self.snapshot.connection = ConnectionStatus::Connected {
-                            phone_id: phone.id.clone(), phone_name: phone.name.clone(),
+                            phone_id: phone.id.clone(),
+                            phone_name: phone.name.clone(),
                         };
                         self.connection = Some(conn);
                         self.reconcile().await?;
@@ -727,37 +976,55 @@ impl Actor {
                 }
             }
             Internal::Disconnected(id) => {
-                if self.connection.as_ref().is_some_and(|conn| conn.id == id) { self.disconnect(); }
+                if self.connection.as_ref().is_some_and(|conn| conn.id == id) {
+                    self.disconnect();
+                }
             }
             Internal::Control(id, message) => {
-                let Some(conn) = self.connection.as_mut().filter(|conn| conn.id == id) else { return Ok(()); };
+                let Some(conn) = self.connection.as_mut().filter(|conn| conn.id == id) else {
+                    return Ok(());
+                };
                 match message {
                     ControlMessage::Ping { timestamp_ms } => {
                         conn.send(ControlMessage::Pong { timestamp_ms }).await?;
                     }
                     ControlMessage::Pong { timestamp_ms } => {
-                        if let Some((_, sent)) = conn.pending_ping.filter(|(seq, _)| *seq == timestamp_ms) {
+                        if let Some((_, sent)) =
+                            conn.pending_ping.filter(|(seq, _)| *seq == timestamp_ms)
+                        {
                             self.snapshot.rtt_ms = Some(sent.elapsed().as_secs_f64() * 1000.0);
                             conn.pending_ping = None;
                         }
                     }
-                    ControlMessage::PhoneState { privacy_muted, battery_pct, charging, route, audio_quality_control, .. } => {
+                    ControlMessage::PhoneState {
+                        privacy_muted,
+                        battery_pct,
+                        charging,
+                        route,
+                        audio_quality_control,
+                        ..
+                    } => {
                         self.snapshot.phone_privacy_muted = privacy_muted;
                         self.snapshot.phone_battery_pct = Some(battery_pct);
                         self.snapshot.phone_charging = charging;
                         self.snapshot.phone_route = Some(route);
                         if audio_quality_control && !conn.audio_quality_control {
                             conn.audio_quality_control = true;
-                            conn.send(ControlMessage::AudioQuality { codec: self.snapshot.config.codec_preset }).await?;
+                            conn.send(ControlMessage::AudioQuality {
+                                codec: self.snapshot.config.codec_preset,
+                            })
+                            .await?;
                         }
                     }
                     ControlMessage::SetAudioQuality { codec }
-                        if conn.audio_quality_control && codec != self.snapshot.config.codec_preset =>
+                        if conn.audio_quality_control
+                            && codec != self.snapshot.config.codec_preset =>
                     {
                         tracing::info!(?codec, "Phone requested audio quality");
                         let mut config = self.snapshot.config.clone();
                         config.codec_preset = codec;
-                        self.on_command(AppCommand::ApplyConfig(Box::new(config))).await?;
+                        self.on_command(AppCommand::ApplyConfig(Box::new(config)))
+                            .await?;
                     }
                     _ => {}
                 }
@@ -767,9 +1034,18 @@ impl Actor {
     }
 
     async fn on_tick(&mut self) -> Result<(), NetError> {
-        if self.pairing.as_ref().is_some_and(|lease| Instant::now() >= lease.expires) { self.pairing = None; }
+        if self
+            .pairing
+            .as_ref()
+            .is_some_and(|lease| Instant::now() >= lease.expires)
+        {
+            self.pairing = None;
+        }
         let mut changed = false;
-        if self.test_tone_until.is_some_and(|until| Instant::now() >= until) {
+        if self
+            .test_tone_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
             self.test_tone_until = None;
             if let Some(conn) = &mut self.connection {
                 conn.stop_speaker().await?;
@@ -796,13 +1072,16 @@ impl Actor {
                     self.speaker_volume = (volume, muted);
                     if self.snapshot.config.sync_speaker_volume && self.test_tone_until.is_none() {
                         if let Some(conn) = &mut self.connection {
-                            conn.send(ControlMessage::SetSpeakerVolume { volume, muted }).await?;
+                            conn.send(ControlMessage::SetSpeakerVolume { volume, muted })
+                                .await?;
                         }
                     }
                 }
             }
         }
-        if changed { self.reconcile().await?; }
+        if changed {
+            self.reconcile().await?;
+        }
         if let Some(conn) = &mut self.connection {
             let streaming = conn.mic_id.is_some() || conn.speaker_id.is_some();
             let interval = Duration::from_secs(if streaming { 5 } else { 45 });
@@ -823,14 +1102,18 @@ impl Actor {
     async fn reconcile(&mut self) -> Result<(), NetError> {
         let routes = self.routes();
         let cfg = &self.snapshot.config;
-        let Some(conn) = &mut self.connection else { return Ok(()); };
+        let Some(conn) = &mut self.connection else {
+            return Ok(());
+        };
         let testing_speaker = self.test_tone_until.is_some();
         let mut mic = cfg.mic_override.permits(self.mic_demand);
         let mut speaker = testing_speaker || cfg.speaker_override.permits(self.speaker_demand);
         self.snapshot.routing_note = None;
         if !testing_speaker && mic && speaker && routes.shares_cable() {
             // A single virtual cable must not send the received microphone back to the phone.
-            if cfg.speaker_override == OverrideMode::ForceOn && cfg.mic_override == OverrideMode::Auto {
+            if cfg.speaker_override == OverrideMode::ForceOn
+                && cfg.mic_override == OverrideMode::Auto
+            {
                 mic = false;
             } else {
                 speaker = false;
@@ -847,19 +1130,30 @@ impl Actor {
             mic_requested = mic, speaker_requested = speaker, testing_speaker,
             "Reconciled audio stream demand"
         );
-        if !mic { conn.stop_mic().await?; }
-        if !speaker { conn.stop_speaker().await?; }
+        if !mic {
+            conn.stop_mic().await?;
+        }
+        if !speaker {
+            conn.stop_speaker().await?;
+        }
         if mic && conn.mic_id.is_none() {
             let id = conn.stream_id()?;
-            let opened = routes.mic_render.as_deref().ok_or(NetError::Config("select a Mic Render endpoint"))
+            let opened = routes
+                .mic_render
+                .as_deref()
+                .ok_or(NetError::Config("select a Mic Render endpoint"))
                 .and_then(|ep| MicRoute::open(self.backend.as_ref(), ep, cfg, id));
             match opened {
                 Ok(route) => {
-                    conn.plane(&self.socket).send(PlaneCommand::Mic(Some(Box::new(route))));
+                    conn.plane(&self.socket)
+                        .send(PlaneCommand::Mic(Some(Box::new(route))));
                     conn.send(ControlMessage::StartMic {
-                        stream_id: id, codec: cfg.codec_preset, noise_suppression: cfg.noise_suppression,
+                        stream_id: id,
+                        codec: cfg.codec_preset,
+                        noise_suppression: cfg.noise_suppression,
                         gain_db: cfg.mic_gain_db,
-                    }).await?;
+                    })
+                    .await?;
                     tracing::info!(stream_id = id, codec = ?cfg.codec_preset, "Sent StartMic");
                     conn.mic_id = Some(id);
                 }
@@ -875,12 +1169,16 @@ impl Actor {
             let opened = if testing_speaker {
                 SpeakerRoute::open_source(Box::new(ToneSpeakerSource::new(Instant::now())), cfg, id)
             } else {
-                endpoint.ok_or(NetError::Config("select a Speaker Capture or Render endpoint"))
+                endpoint
+                    .ok_or(NetError::Config(
+                        "select a Speaker Capture or Render endpoint",
+                    ))
                     .and_then(|ep| SpeakerRoute::open(self.backend.as_ref(), ep, cfg, id))
             };
             match opened {
                 Ok(route) => {
-                    conn.plane(&self.socket).send(PlaneCommand::Speaker(Some(Box::new(route))));
+                    conn.plane(&self.socket)
+                        .send(PlaneCommand::Speaker(Some(Box::new(route))));
                     let (volume, muted) = if testing_speaker {
                         (0.8, false)
                     } else if cfg.sync_speaker_volume {
@@ -889,8 +1187,12 @@ impl Actor {
                         (1.0, false)
                     };
                     conn.send(ControlMessage::StartSpeaker {
-                        stream_id: id, codec: cfg.codec_preset, volume, muted,
-                    }).await?;
+                        stream_id: id,
+                        codec: cfg.codec_preset,
+                        volume,
+                        muted,
+                    })
+                    .await?;
                     conn.speaker_id = Some(id);
                     tracing::info!(
                         stream_id = id, endpoint = ?endpoint.filter(|_| !testing_speaker), volume, muted,
@@ -915,10 +1217,20 @@ impl Actor {
 mod tests {
     use super::*;
 
-    fn route_test_endpoint(id: &str, flow: EndpointFlow, is_virtual_hint: bool, is_default: bool) -> AudioEndpointInfo {
+    fn route_test_endpoint(
+        id: &str,
+        flow: EndpointFlow,
+        is_virtual_hint: bool,
+        is_default: bool,
+    ) -> AudioEndpointInfo {
         AudioEndpointInfo {
-            id: id.into(), name: id.into(), flow, sample_rate: 48_000, channels: 2,
-            is_virtual_hint, is_default,
+            id: id.into(),
+            name: id.into(),
+            flow,
+            sample_rate: 48_000,
+            channels: 2,
+            is_virtual_hint,
+            is_default,
         }
     }
 
@@ -955,11 +1267,19 @@ mod tests {
     #[test]
     fn automatic_speaker_render_uses_stereo_cable_not_companion() {
         let render = |name: &str, channels, is_virtual_hint| AudioEndpointInfo {
-            id: name.into(), name: name.into(), flow: EndpointFlow::Render, sample_rate: 48_000,
-            channels, is_virtual_hint, is_default: false,
+            id: name.into(),
+            name: name.into(),
+            flow: EndpointFlow::Render,
+            sample_rate: 48_000,
+            channels,
+            is_virtual_hint,
+            is_default: false,
         };
         let stereo = "CABLE Input (VB-Audio Virtual Cable)";
-        let endpoints = [render("CABLE In 16ch (VB-Audio Virtual Cable)", 16, false), render(stereo, 2, true)];
+        let endpoints = [
+            render("CABLE In 16ch (VB-Audio Virtual Cable)", 16, false),
+            render(stereo, 2, true),
+        ];
         let routes = Routes::resolve(&AppConfig::default(), &endpoints);
         assert_eq!(routes.speaker_render.as_deref(), Some(stereo));
         assert_eq!(routes.speaker_capture.as_deref(), Some(stereo));
@@ -974,15 +1294,25 @@ mod tests {
             let frame = source.frame_at(now).unwrap();
             assert!(source.frame_at(now).is_none());
             assert_eq!(frame.len(), 480);
-            assert!(frame.as_chunks::<2>().0.iter().all(|pair| pair[0] == pair[1]));
+            assert!(frame
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|pair| pair[0] == pair[1]));
             if index < 60 {
                 assert!(frame.iter().all(|&sample| sample == 0));
             } else {
                 assert!(frame.iter().any(|&sample| sample != 0));
             }
-            if index == 60 { assert_eq!(frame[0], 0); }
-            if index == 259 { assert_eq!(frame[479], 0); }
+            if index == 60 {
+                assert_eq!(frame[0], 0);
+            }
+            if index == 259 {
+                assert_eq!(frame[479], 0);
+            }
         }
-        assert!(source.frame_at(start + Duration::from_millis(1300)).is_none());
+        assert!(source
+            .frame_at(start + Duration::from_millis(1300))
+            .is_none());
     }
 }

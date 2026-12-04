@@ -21,17 +21,33 @@ pub struct MicProcessor {
 impl MicProcessor {
     pub fn new(gain_db: f32, noise_gate_db: f32, enabled: bool) -> Self {
         let mut processor = Self {
-            gain: 1.0, threshold: 0.0, gate: 1.0, rms_squared: 0.0, peak: 0.0,
-            high_pass: [0.0; 2], hold: 0, denoise: None,
-            staged: [0.0; DENOISE_FRAME], clean: [0.0; DENOISE_FRAME], cursor: 0,
+            gain: 1.0,
+            threshold: 0.0,
+            gate: 1.0,
+            rms_squared: 0.0,
+            peak: 0.0,
+            high_pass: [0.0; 2],
+            hold: 0,
+            denoise: None,
+            staged: [0.0; DENOISE_FRAME],
+            clean: [0.0; DENOISE_FRAME],
+            cursor: 0,
         };
         processor.configure(gain_db, noise_gate_db, enabled);
         processor
     }
 
     pub fn configure(&mut self, gain_db: f32, gate_db: f32, enabled: bool) {
-        let gain_db = if gain_db.is_finite() { gain_db.clamp(-12.0, 24.0) } else { 0.0 };
-        let gate_db = if gate_db.is_finite() { gate_db.clamp(-100.0, 0.0) } else { -55.0 };
+        let gain_db = if gain_db.is_finite() {
+            gain_db.clamp(-12.0, 24.0)
+        } else {
+            0.0
+        };
+        let gate_db = if gate_db.is_finite() {
+            gate_db.clamp(-100.0, 0.0)
+        } else {
+            -55.0
+        };
         self.gain = 10.0_f32.powf(gain_db / 20.0);
         self.threshold = 10.0_f32.powf(gate_db / 20.0).powi(2);
         if enabled != self.denoise.is_some() {
@@ -119,7 +135,11 @@ impl MicProcessor {
         let input = sample / 32768.0;
         if self.denoise.is_some() {
             self.rms_squared += 0.004 * (input * input - self.rms_squared);
-            let threshold = if self.hold > 0 { self.threshold * 0.6 } else { self.threshold };
+            let threshold = if self.hold > 0 {
+                self.threshold * 0.6
+            } else {
+                self.threshold
+            };
             if self.rms_squared >= threshold {
                 self.hold = GATE_HOLD;
             }
@@ -140,7 +160,9 @@ impl MicProcessor {
         float_to_i16(output)
     }
 
-    pub fn peak_level(&self) -> f32 { self.peak }
+    pub fn peak_level(&self) -> f32 {
+        self.peak
+    }
 }
 
 /// Continuous eight-tap Lanczos resampling with four frames of lookahead.
@@ -155,7 +177,9 @@ pub struct SincResampler {
 impl SincResampler {
     pub fn new(from_hz: u32, to_hz: u32, channels: u16) -> Result<Self, AudioError> {
         if from_hz == 0 || to_hz == 0 || channels == 0 {
-            return Err(AudioError::InvalidFormat("zero sample rate/channel count".into()));
+            return Err(AudioError::InvalidFormat(
+                "zero sample rate/channel count".into(),
+            ));
         }
         Ok(Self {
             nominal_step: f64::from(from_hz) / f64::from(to_hz),
@@ -168,12 +192,18 @@ impl SincResampler {
 
     /// Multiply the number of input frames advanced per output frame.
     pub fn set_drift_ratio(&mut self, ratio: f64) {
-        self.drift_ratio = if ratio.is_finite() { ratio.clamp(0.97, 1.03) } else { 1.0 };
+        self.drift_ratio = if ratio.is_finite() {
+            ratio.clamp(0.97, 1.03)
+        } else {
+            1.0
+        };
     }
 
     pub fn process_f32(&mut self, pcm: &[f32]) -> Result<Vec<f32>, AudioError> {
         if !pcm.chunks_exact(self.channels).remainder().is_empty() {
-            return Err(AudioError::InvalidFormat("partial interleaved frame".into()));
+            return Err(AudioError::InvalidFormat(
+                "partial interleaved frame".into(),
+            ));
         }
         self.pending.extend_from_slice(pcm);
         let frames = self.pending.len() / self.channels;
@@ -192,10 +222,14 @@ impl SincResampler {
             });
             let norm: f64 = weights.iter().sum();
             for channel in 0..self.channels {
-                let value: f64 = weights.iter().enumerate().map(|(tap, weight)| {
-                    let frame = (centre + tap).saturating_sub(3);
-                    f64::from(self.pending[frame * self.channels + channel]) * weight
-                }).sum();
+                let value: f64 = weights
+                    .iter()
+                    .enumerate()
+                    .map(|(tap, weight)| {
+                        let frame = (centre + tap).saturating_sub(3);
+                        f64::from(self.pending[frame * self.channels + channel]) * weight
+                    })
+                    .sum();
                 out.push((value / norm) as f32);
             }
             self.phase += step;
@@ -208,7 +242,9 @@ impl SincResampler {
 }
 
 fn sinc(x: f64) -> f64 {
-    if x == 0.0 { 1.0 } else {
+    if x == 0.0 {
+        1.0
+    } else {
         let radians = std::f64::consts::PI * x;
         radians.sin() / radians
     }
@@ -230,14 +266,24 @@ pub struct LinearResampler {
 impl LinearResampler {
     pub fn new(from_hz: u32, to_hz: u32, channels: u16) -> Result<Self, AudioError> {
         if from_hz == 0 || to_hz == 0 || channels == 0 {
-            return Err(AudioError::InvalidFormat("zero sample rate/channel count".into()));
+            return Err(AudioError::InvalidFormat(
+                "zero sample rate/channel count".into(),
+            ));
         }
-        Ok(Self { from_hz, to_hz, channels: usize::from(channels), phase: 0, pending: Vec::new() })
+        Ok(Self {
+            from_hz,
+            to_hz,
+            channels: usize::from(channels),
+            phase: 0,
+            pending: Vec::new(),
+        })
     }
 
     pub fn process_f32(&mut self, pcm: &[f32]) -> Result<Vec<f32>, AudioError> {
         if !pcm.chunks_exact(self.channels).remainder().is_empty() {
-            return Err(AudioError::InvalidFormat("partial interleaved frame".into()));
+            return Err(AudioError::InvalidFormat(
+                "partial interleaved frame".into(),
+            ));
         }
         if self.from_hz == self.to_hz {
             return Ok(pcm.to_vec());
@@ -267,7 +313,11 @@ impl LinearResampler {
 
     pub fn process_i16(&mut self, pcm: &[i16]) -> Result<Vec<i16>, AudioError> {
         let floats: Vec<_> = pcm.iter().map(|&s| f32::from(s) / 32768.0).collect();
-        Ok(self.process_f32(&floats)?.into_iter().map(float_to_i16).collect())
+        Ok(self
+            .process_f32(&floats)?
+            .into_iter()
+            .map(float_to_i16)
+            .collect())
     }
 }
 
@@ -337,15 +387,24 @@ mod tests {
     fn interpolation_is_continuous_across_chunks() {
         let mut converter = LinearResampler::new(24_000, 48_000, 2).unwrap();
         assert!(converter.process_i16(&[0, 0]).unwrap().is_empty());
-        assert_eq!(converter.process_i16(&[1000, -1000]).unwrap(), [0, 0, 500, -500]);
-        assert_eq!(converter.process_i16(&[2000, -2000]).unwrap(), [1000, -1000, 1500, -1500]);
+        assert_eq!(
+            converter.process_i16(&[1000, -1000]).unwrap(),
+            [0, 0, 500, -500]
+        );
+        assert_eq!(
+            converter.process_i16(&[2000, -2000]).unwrap(),
+            [1000, -1000, 1500, -1500]
+        );
     }
 
     #[test]
     fn sinc_preserves_dc_and_chunk_boundaries_in_both_directions() {
         for (from, to) in [(44_100, 48_000), (48_000, 44_100)] {
             let pcm = vec![0.375; from as usize / 10];
-            let expected = SincResampler::new(from, to, 1).unwrap().process_f32(&pcm).unwrap();
+            let expected = SincResampler::new(from, to, 1)
+                .unwrap()
+                .process_f32(&pcm)
+                .unwrap();
             let mut converter = SincResampler::new(from, to, 1).unwrap();
             let mut chunked = Vec::new();
             for chunk in pcm.chunks(137) {
@@ -363,7 +422,8 @@ mod tests {
         let mut previous = 0.0_f32;
         for (block, ratio) in [1.0, 1.005, 0.995].into_iter().enumerate() {
             converter.set_drift_ratio(ratio);
-            let input: [f32; 480] = std::array::from_fn(|i| ((block * 480 + i) as f32 * 0.05).sin());
+            let input: [f32; 480] =
+                std::array::from_fn(|i| ((block * 480 + i) as f32 * 0.05).sin());
             let out = converter.process_f32(&input).unwrap();
             assert!(out.len().abs_diff(480) <= 5);
             for sample in out {

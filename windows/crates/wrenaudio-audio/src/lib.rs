@@ -10,10 +10,10 @@ pub use codec::*;
 pub use dsp::*;
 pub use error::AudioError;
 #[cfg(windows)]
-pub use wasapi_backend::WasapiBackend;
-#[cfg(windows)]
 #[doc(hidden)]
 pub use wasapi_backend::HighResTimer;
+#[cfg(windows)]
+pub use wasapi_backend::WasapiBackend;
 
 // windows-rs 0.58's COM implementation macro targets ::windows_core directly.
 #[cfg(windows)]

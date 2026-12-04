@@ -40,7 +40,11 @@ fn distance(seq: u32, origin: u32) -> i32 {
 impl<T> AdaptiveJitterBuffer<T> {
     pub fn new(frame_ms: u32, min_ms: u32, max_ms: u32) -> Self {
         assert!(frame_ms > 0 && min_ms <= max_ms);
-        let capacity = max_ms.div_ceil(frame_ms).max(1).saturating_mul(2).min(i32::MAX as u32);
+        let capacity = max_ms
+            .div_ceil(frame_ms)
+            .max(1)
+            .saturating_mul(2)
+            .min(i32::MAX as u32);
         // Keep the rounded slot count representable as a positive Kotlin Int too.
         assert!(capacity <= 1 << 30);
         let slot_count = (capacity as usize).next_power_of_two();
@@ -53,8 +57,14 @@ impl<T> AdaptiveJitterBuffer<T> {
             timing: None,
             playing: false,
             has_played: false,
-            frame_ms, min_ms, max_ms, capacity,
-            stats: JitterStats { target_depth_ms: min_ms, ..JitterStats::default() },
+            frame_ms,
+            min_ms,
+            max_ms,
+            capacity,
+            stats: JitterStats {
+                target_depth_ms: min_ms,
+                ..JitterStats::default()
+            },
         }
     }
 
@@ -63,7 +73,8 @@ impl<T> AdaptiveJitterBuffer<T> {
     }
 
     fn get(&self, seq: u32) -> Option<&T> {
-        self.slots[self.index(seq)].as_ref()
+        self.slots[self.index(seq)]
+            .as_ref()
             .filter(|(stored, _)| *stored == seq)
             .map(|(_, frame)| frame)
     }
@@ -81,8 +92,11 @@ impl<T> AdaptiveJitterBuffer<T> {
 
     fn queued_span_frames(&self) -> u32 {
         match self.next {
-            Some(next) if self.len != 0 => self.furthest.wrapping_sub(next)
-                .saturating_add(1).min(self.capacity),
+            Some(next) if self.len != 0 => self
+                .furthest
+                .wrapping_sub(next)
+                .saturating_add(1)
+                .min(self.capacity),
             _ => 0,
         }
     }
@@ -115,7 +129,11 @@ impl<T> AdaptiveJitterBuffer<T> {
             Some((last_seq, last_ms)) if distance(seq, last_seq) > 0 => {
                 let expected = f64::from(distance(seq, last_seq)) * f64::from(self.frame_ms);
                 let delta = (arrival_ms.saturating_sub(last_ms) as f64 - expected).abs();
-                let divisor = if delta > self.stats.jitter_ms { 8.0 } else { 32.0 };
+                let divisor = if delta > self.stats.jitter_ms {
+                    8.0
+                } else {
+                    32.0
+                };
                 self.stats.jitter_ms += (delta - self.stats.jitter_ms) / divisor;
                 self.timing = Some((seq, arrival_ms));
             }
@@ -123,7 +141,9 @@ impl<T> AdaptiveJitterBuffer<T> {
             _ => {}
         }
         self.stats.target_depth_ms = (f64::from(self.min_ms) + 4.0 * self.stats.jitter_ms)
-            .ceil().clamp(f64::from(self.min_ms), f64::from(self.max_ms)) as u32;
+            .ceil()
+            .clamp(f64::from(self.min_ms), f64::from(self.max_ms))
+            as u32;
         if self.len == 0 || distance(seq, self.furthest) > 0 {
             self.furthest = seq;
         }
@@ -199,7 +219,10 @@ impl<T> AdaptiveJitterBuffer<T> {
     }
 
     pub fn stats(&self) -> JitterStats {
-        JitterStats { buffered_frames: self.len, ..self.stats }
+        JitterStats {
+            buffered_frames: self.len,
+            ..self.stats
+        }
     }
 }
 

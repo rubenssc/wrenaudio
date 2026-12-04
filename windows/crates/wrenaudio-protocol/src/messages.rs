@@ -23,7 +23,11 @@ impl CodecPreset {
     }
 
     pub const fn channels(self, speaker: bool) -> u8 {
-        if speaker { 2 } else { 1 }
+        if speaker {
+            2
+        } else {
+            1
+        }
     }
 }
 
@@ -100,7 +104,8 @@ mod bytes {
     pub fn deserialize<'de, const N: usize, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<[u8; N], D::Error> {
-        URL_SAFE_NO_PAD.decode(String::deserialize(deserializer)?)
+        URL_SAFE_NO_PAD
+            .decode(String::deserialize(deserializer)?)
             .map_err(D::Error::custom)?
             .try_into()
             .map_err(|_| D::Error::custom("incorrect byte field length"))
@@ -180,16 +185,45 @@ pub struct AuthFinish {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ControlMessage {
-    Ping { timestamp_ms: u64 },
-    Pong { timestamp_ms: u64 },
-    StartMic { stream_id: u16, codec: CodecPreset, noise_suppression: bool, gain_db: f32 },
-    StopMic { stream_id: u16 },
-    StartSpeaker { stream_id: u16, codec: CodecPreset, volume: f32, muted: bool },
-    StopSpeaker { stream_id: u16 },
-    SetSpeakerVolume { volume: f32, muted: bool },
-    SetMicConfig { gain_db: f32, noise_suppression: bool, noise_gate_db: f32 },
-    SetAudioQuality { codec: CodecPreset },
-    AudioQuality { codec: CodecPreset },
+    Ping {
+        timestamp_ms: u64,
+    },
+    Pong {
+        timestamp_ms: u64,
+    },
+    StartMic {
+        stream_id: u16,
+        codec: CodecPreset,
+        noise_suppression: bool,
+        gain_db: f32,
+    },
+    StopMic {
+        stream_id: u16,
+    },
+    StartSpeaker {
+        stream_id: u16,
+        codec: CodecPreset,
+        volume: f32,
+        muted: bool,
+    },
+    StopSpeaker {
+        stream_id: u16,
+    },
+    SetSpeakerVolume {
+        volume: f32,
+        muted: bool,
+    },
+    SetMicConfig {
+        gain_db: f32,
+        noise_suppression: bool,
+        noise_gate_db: f32,
+    },
+    SetAudioQuality {
+        codec: CodecPreset,
+    },
+    AudioQuality {
+        codec: CodecPreset,
+    },
     PhoneState {
         mic_active: bool,
         speaker_active: bool,
@@ -234,7 +268,8 @@ fn percent_decode(s: &str) -> Result<String, E> {
     while let Some(b) = iter.next() {
         if b == b'%' {
             let mut digit = || {
-                iter.next().and_then(|d| char::from(d).to_digit(16))
+                iter.next()
+                    .and_then(|d| char::from(d).to_digit(16))
                     .ok_or(E::InvalidPairingUri)
             };
             out.push((digit()? * 16 + digit()?) as u8);
@@ -247,9 +282,15 @@ fn percent_decode(s: &str) -> Result<String, E> {
 
 impl fmt::Display for PairingUri {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "wrenaudio://pair?v=1&ip={}&port={}&pk={}&pin={}&name={}",
-            self.ip, self.port, URL_SAFE_NO_PAD.encode(self.pk), self.pin,
-            percent_encode(&self.name))
+        write!(
+            f,
+            "wrenaudio://pair?v=1&ip={}&port={}&pk={}&pin={}&name={}",
+            self.ip,
+            self.port,
+            URL_SAFE_NO_PAD.encode(self.pk),
+            self.pin,
+            percent_encode(&self.name)
+        )
     }
 }
 
@@ -257,7 +298,9 @@ impl FromStr for PairingUri {
     type Err = E;
 
     fn from_str(uri: &str) -> Result<Self, E> {
-        let query = uri.strip_prefix("wrenaudio://pair?").ok_or(E::InvalidPairingUri)?;
+        let query = uri
+            .strip_prefix("wrenaudio://pair?")
+            .ok_or(E::InvalidPairingUri)?;
         if query.contains('#') {
             return Err(E::InvalidPairingUri);
         }
@@ -284,8 +327,11 @@ impl FromStr for PairingUri {
         Ok(Self {
             ip: get("ip")?.parse().map_err(|_| E::InvalidPairingUri)?,
             port,
-            pk: URL_SAFE_NO_PAD.decode(get("pk")?).map_err(|_| E::InvalidPairingUri)?
-                .try_into().map_err(|_| E::InvalidPairingUri)?,
+            pk: URL_SAFE_NO_PAD
+                .decode(get("pk")?)
+                .map_err(|_| E::InvalidPairingUri)?
+                .try_into()
+                .map_err(|_| E::InvalidPairingUri)?,
             pin: pin.to_owned(),
             name: percent_decode(get("name")?)?,
         })
