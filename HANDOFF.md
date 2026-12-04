@@ -1,0 +1,50 @@
+# WrenAudio — Live Handoff
+
+## Last Updated
+
+- 2026-12-04 22:23 (+05:45) · Codex (Standalone)
+
+## Current Status & Recent Progress
+
+- Recorded the first local Git baseline on `main`. Audited the candidate files for generated artifacts and scanned for common credential patterns. GitHub publication is pending authorization.
+- Baseline verification passed Windows Clippy, 31 Rust tests, the Windows release build, and Android's 13 tests and debug build.
+- Fixed the Android Liquid Glass navbar's rectangular press overlay. The tab uses the moving glass highlight for touch feedback and a rounded outline for keyboard focus.
+- Compared baseline and fixed screenshots in dark and light themes on the API 30 emulator. The pressed tab no longer changed color outside the animated highlight. Verified taps, rapid switches, drag selection, and keyboard focus.
+- `testDebugUnitTest assembleDebug` passed all 13 JVM tests. The patched debug APK installed on CPH2719 without opening the app.
+- The Android UI was redesigned from scratch as **Quiet Signal**. The spec is in `design-system/wrenaudio/ANDROID.md`, and `MASTER.md` now covers Windows only.
+  - The UI is monochrome. Color appears only for state: green for live, red for muted or destructive, amber for setup. Titles use large type, and grouped cards have hairline borders.
+  - Home has a signal orb that toggles standby and a one-word status (Not set up / Off / Connecting / Ready / Live). It also shows a plain-language subtitle, one telemetry line, a Turn on/off button, a Finish setup card, and Audio rows with mic and speaker meters and mute buttons.
+  - Computers lists paired PCs. Each row has a Connected pill and an overflow sheet with Move up, Set address manually, and Forget.
+  - Settings is grouped into Audio quality, Microphone, General, and About.
+  - Pair opens full screen. It has a Scan code / Enter code segmented control, a rounded viewfinder with corner brackets, and six PIN boxes.
+  - The Liquid Glass nav bar (`ui/glass/`) has Home, Computers, and Settings tabs.
+- The QR scanning logic (CameraX + ZXing), ViewModel API, and service, data, and protocol code are unchanged.
+- Gradle must run outside the agent sandbox because the wrapper lock in `~\.gradle` is not writable inside it.
+
+## Modified Files
+
+- `.gitignore` — exclude generated Java heap dumps from Git.
+- `android/.../ui/glass/LiquidGlassNavBar.kt` — tab touch feedback and rounded keyboard-focus outline.
+- `android/app/src/main/java/dev/wrenaudio/app/ui/theme/{Color,Theme,Type}.kt` — `WrenColors`/`LocalWrenColors`/`WrenTheme`/`WrenType` tokens. The old `LocalWrenExtendedColors`/`telemetryStyle` were removed.
+- `android/.../ui/components/QuietComponents.kt` — new shared primitives.
+- `android/.../ui/{HomeScreen,DevicesScreen,SettingsScreen,PairingScreen,MainActivity}.kt` — rewritten.
+- `design-system/wrenaudio/ANDROID.md` (new), `MASTER.md` (scope note).
+- Pre-redesign UI backup: `C:\Users\Ruben\.gemini\antigravity\brain\87b3746a-cdea-4d31-b8af-ccee89242c5f\scratch\ui-backup\`.
+
+## Pending Tasks
+
+1. Review the redesign and navbar on CPH2719 in dark and light themes, including the hardware blur and refraction.
+2. Verify on CPH2719 that changing quality from either app updates the other, then restore Balanced.
+3. Verify the diagnostic tone, full duplex, single-cable contention, device hotplug, and Wi-Fi reconnect.
+4. Finalize the walkthrough. Keep the repo local unless the user authorizes Git actions.
+
+## Known Issues & Blockers
+
+- Emulator screenshots exercised the fallback glass renderer on API 30. The API 36 phone has the updated APK and still needs a visual check of the hardware glass effects.
+- Windows GNU builds require host TEMP/TMP, CMake on PATH, and `CMAKE_GENERATOR=MinGW Makefiles`.
+- `cargo fmt --all -- --check` reports existing formatting differences in 22 Rust files. Keep formatting fixes in a focused change.
+
+## Next Steps for Resuming Agent
+
+1. When WrenAudio is in the foreground on CPH2719, check rapid tab changes in both themes, then review each tab and the Pair screen against `ANDROID.md`.
+2. Continue the pending hardware tests above.

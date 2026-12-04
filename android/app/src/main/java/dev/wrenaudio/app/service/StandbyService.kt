@@ -1,0 +1,1011 @@
+package dev.wrenaudio.app.service
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.content.ContextCompat
+import dev.wrenaudio.app.R
+import dev.wrenaudio.app.audio.AudioRoutingController
+import dev.wrenaudio.app.audio.NativeAudioEngine
+import dev.wrenaudio.app.data.PairedPc
+import dev.wrenaudio.app.data.PairedPcStore
+import dev.wrenaudio.app.data.PreferencesStore
+import dev.wrenaudio.app.net.PcDiscoveryManager
+import dev.wrenaudio.app.protocol.AdaptiveJitterBuffer
+import dev.wrenaudio.app.protocol.AudioPacketCipher
+import dev.wrenaudio.app.protocol.AudioPacketHeader
+import dev.wrenaudio.app.protocol.CodecPreset
+import dev.wrenaudio.app.protocol.ControlCipher
+import dev.wrenaudio.app.protocol.ControlMessage
+import dev.wrenaudio.app.protocol.PopOutcome
+import dev.wrenaudio.app.protocol.ReplayWindow
+import dev.wrenaudio.app.protocol.SessionHandshake
+import dev.wrenaudio.app.protocol.SessionKeys
+import dev.wrenaudio.app.protocol.WireProtocol
+import dev.wrenaudio.app.protocol.sealAudioPacket
+import dev.wrenaudio.app.ui.MainActivity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.LockSupport
+
+class StandbyService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val wifiAvailable = Channel<Unit>(Channel.CONFLATED)
+    private val stateChanged = Channel<Unit>(Channel.CONFLATED)
+    private val privacyMuted = AtomicBoolean(false)
+    private val localSpeakerMute = AtomicBoolean(false)
+    private val configChanged = AtomicBoolean(false)
+    private val socketLock = Any()
+    private var audioQualityRequests: Channel<CodecPreset>? = null
+    private var stopped = false
+    private var controlSocket: Socket? = null
+    private var controlNetwork: Network? = null
+    private var wifiNetwork: Network? = null
+    private var manager: Job? = null
+    private lateinit var routing: AudioRoutingController
+    private lateinit var pcs: PairedPcStore
+    private lateinit var settings: PreferencesStore
+    private lateinit var discovery: PcDiscoveryManager
+    private lateinit var connectivity: ConnectivityManager
+    private val onWifi = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            synchronized(socketLock) {
+                if (stopped) return
+                wifiNetwork = network
+                if (controlSocket != null && controlNetwork == null) runCatching { controlSocket?.close() }
+            }
+            wifiAvailable.trySend(Unit)
+        }
+
+        override fun onLost(network: Network) {
+            synchronized(socketLock) {
+                if (wifiNetwork == network) wifiNetwork = null
+                if (controlNetwork == network) runCatching { controlSocket?.close() }
+            }
+        }
+    }
+    private val batteryChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            stateChanged.trySend(Unit)
+        }
+    }
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        pcs = PairedPcStore(this)
+        settings = PreferencesStore(this)
+        discovery = PcDiscoveryManager(this)
+        routing = AudioRoutingController(this) { stateChanged.trySend(Unit) }
+        connectivity = getSystemService(ConnectivityManager::class.java)
+        connectivity.registerNetworkCallback(
+            NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), onWifi
+        )
+        ContextCompat.registerReceiver(this, batteryChanges, IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_SET_AUDIO_QUALITY) {
+            val name = intent.getStringExtra(EXTRA_AUDIO_QUALITY)
+            CodecPreset.entries.firstOrNull { it.name == name }?.let { codec ->
+                synchronized(socketLock) { audioQualityRequests?.trySend(codec) }
+            }
+            if (manager?.isActive != true) stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_TOGGLE_SPEAKER_MUTE || intent?.action == ACTION_RELOAD_CONFIG) {
+            if (manager?.isActive != true) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            if (intent.action == ACTION_TOGGLE_SPEAKER_MUTE) {
+                synchronized(socketLock) {
+                    localSpeakerMute.set(!localSpeakerMute.get())
+                    liveSnapshot.value = liveSnapshot.value.copy(speakerMuted = localSpeakerMute.get())
+                }
+            } else {
+                configChanged.set(true)
+                if (intent.getBooleanExtra(EXTRA_PAIRED_LIST_CHANGED, false)) {
+                    synchronized(socketLock) { runCatching { controlSocket?.close() } }
+                    wifiAvailable.trySend(Unit)
+                }
+            }
+            stateChanged.trySend(Unit)
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_STOP) {
+            settings.setStandbyEnabled(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_PRIVACY_MUTE) {
+            synchronized(socketLock) {
+                privacyMuted.set(!privacyMuted.get())
+                liveSnapshot.value = liveSnapshot.value.copy(privacyMuted = privacyMuted.get())
+            }
+            stateChanged.trySend(Unit)
+        }
+        if (manager?.isActive != true) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+                PackageManager.PERMISSION_GRANTED) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            createNotificationChannel(this)
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(NOTIFICATION_ID, notification(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                } else {
+                    startForeground(NOTIFICATION_ID, notification())
+                }
+            } catch (_: SecurityException) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            settings.setStandbyEnabled(true)
+            manager = scope.launch { maintainConnection() }
+        } else {
+            refreshNotification()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        synchronized(socketLock) {
+            stopped = true
+            runCatching { controlSocket?.close() }
+        }
+        scope.cancel()
+        connectivity.unregisterNetworkCallback(onWifi)
+        unregisterReceiver(batteryChanges)
+        routing.close()
+        releasePower()
+        liveSnapshot.value = StandbySnapshot()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+
+    private suspend fun maintainConnection() {
+        val backoff = ReconnectBackoff()
+        var scanAvailable = true
+        while (currentCoroutineContext().isActive) {
+            if (wifiAvailable.tryReceive().isSuccess) {
+                backoff.reset()
+                scanAvailable = true
+            }
+            publish(ConnectionPhase.Connecting)
+            val paired = try { pcs.list() } catch (_: Exception) { emptyList() }
+            var authenticated = false
+            for ((index, pc) in paired.withIndex()) {
+                if (tryEndpoints(pc, pc.port, listOfNotNull(pc.manualHost, pc.lastIp)) {
+                        authenticated = true
+                        backoff.reset()
+                    }) break
+                if (index == 0 && scanAvailable) {
+                    scanAvailable = false
+                    val endpoint = discovery.discover { it.name.equals(pc.name, ignoreCase = true) }
+                    if (endpoint != null && tryEndpoints(pc, endpoint.port, listOf(endpoint.host)) {
+                            authenticated = true
+                            backoff.reset()
+                        }) break
+                }
+            }
+            publish(ConnectionPhase.Reconnecting)
+            if (authenticated) scanAvailable = true
+            if (withTimeoutOrNull(backoff.nextDelayMs()) { wifiAvailable.receive() } != null) {
+                backoff.reset()
+                scanAvailable = true
+            }
+        }
+    }
+
+    private suspend fun tryEndpoints(
+        pc: PairedPc,
+        port: Int,
+        hosts: List<String>,
+        authenticated: () -> Unit,
+    ): Boolean {
+        for (host in hosts.filter(String::isNotBlank).distinct()) {
+            currentCoroutineContext().ensureActive()
+            var verified = false
+            val socket = Socket()
+            try {
+                val network = synchronized(socketLock) {
+                    if (stopped) throw CancellationException()
+                    controlSocket = socket
+                    wifiNetwork.also { controlNetwork = it }
+                }
+                network?.bindSocket(socket)
+                val endpoint = if (network == null) InetSocketAddress(host, port)
+                    else InetSocketAddress(network.getByName(host), port)
+                socket.connect(endpoint, 2_000)
+                socket.tcpNoDelay = true
+                socket.keepAlive = true
+                socket.soTimeout = 4_000
+                val input = DataInputStream(socket.getInputStream().buffered())
+                val output = DataOutputStream(socket.getOutputStream().buffered())
+                val (auth, init) = SessionHandshake.phoneStart(pcs.identity(), pc.publicKey())
+                HandshakeTransport.write(output, "AuthInit", WireProtocol.encodeJson(init))
+                val response: dev.wrenaudio.app.protocol.AuthResp =
+                    WireProtocol.decodeJson(HandshakeTransport.read(input, "AuthResp"))
+                val (keys, finish) = auth.finish(response)
+                keys.use {
+                    HandshakeTransport.write(output, "AuthFinish", WireProtocol.encodeJson(finish))
+                    require(response.udpPort.toInt() != 0)
+                    socket.soTimeout = 0
+                    pcs.recordEndpoint(pc.id, socket.inetAddress.hostAddress ?: host, port, response.udpPort.toInt())
+                    verified = true
+                    Log.i(TAG, "Connected and authenticated to ${pc.name} (${socket.inetAddress.hostAddress}:$port, udp=${response.udpPort.toInt()})")
+                    authenticated()
+                    ControlCipher(keys.kCtrlC2s, keys.kCtrlS2c).use { cipher ->
+                        ConnectedSession(socket, network, keys, response.udpPort.toInt(), response.sessionTokenU64.toUInt())
+                            .run(pc, input, output, cipher)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                // A failed authentication, transport, or device is never reused.
+                Log.w(TAG, "Connection to $host:$port ended: ${e.javaClass.simpleName}: ${e.message}")
+            } finally {
+                runCatching { socket.close() }
+                synchronized(socketLock) {
+                    if (controlSocket === socket) {
+                        controlSocket = null
+                        controlNetwork = null
+                    }
+                }
+            }
+            if (verified) return true
+        }
+        return false
+    }
+
+    private data class Mic(val id: UShort, val codec: CodecPreset, val ns: Boolean, val gain: Float, val gate: Float)
+    private data class Speaker(val id: UShort, val codec: CodecPreset)
+    private class SpeakerPacket {
+        val bytes = ByteArray(UDP_BUFFER_SIZE)
+        var size = 0
+    }
+
+    private inner class ConnectedSession(
+        private val tcp: Socket,
+        private val network: Network?,
+        private val keys: SessionKeys,
+        private val udpPort: Int,
+        private val token: UInt,
+    ) {
+        private var requestedMic: Mic? = null
+        private var mic: Mic? = null
+        private var speaker: Speaker? = null
+        private var runningSpeaker: Speaker? = null
+        private var syncSpeakerVolume = settings.load().syncVolume
+        private val qualityRequests = Channel<CodecPreset>(Channel.CONFLATED)
+        private var configuredCodec: CodecPreset? = null
+        private var pcSpeakerVolume = 1f
+        private var pcSpeakerMuted = false
+        private var meterJob: Job? = null
+        private var rttMs: Int? = null
+        private var pendingPing: ULong? = null
+        private var engine: NativeAudioEngine? = null
+        private var udp: DatagramSocket? = null
+        private var micJob: Job? = null
+        private var speakerJob: Job? = null
+        private val sequence = AtomicInteger(0)
+        private var micTimestamp = 0u
+        private var noiseGateDb = -96f
+
+        suspend fun run(pc: PairedPc, input: DataInputStream, output: DataOutputStream, cipher: ControlCipher) =
+            coroutineScope {
+                val commands = Channel<ByteArray>(1)
+                val activeProbe = Channel<Unit>(Channel.CONFLATED)
+                val initial = publish(ConnectionPhase.Standby, pc)
+                val first = cipher.encrypt(WireProtocol.encodeJson<ControlMessage>(initial))
+                val tagBytes = first.size - 12 - ByteBuffer.wrap(first, 8, 4).int
+                require(tagBytes == 0 || tagBytes == 16)
+                output.write(first)
+                output.flush()
+                val connectedAt = SystemClock.elapsedRealtime().toULong()
+                pendingPing = connectedAt
+                send(output, cipher, ControlMessage.Ping(connectedAt))
+                val reader = launch {
+                    try {
+                        while (isActive) commands.send(readControl(input, tagBytes))
+                    } catch (e: IOException) {
+                        commands.close(e)
+                    } finally {
+                        commands.close()
+                    }
+                }
+                try {
+                    while (isActive) {
+                        var probeRequested = false
+                        var requestedQuality: CodecPreset? = null
+                        val message = select<ControlMessage?> {
+                            commands.onReceiveCatching { received ->
+                                val bytes = received.getOrNull() ?: throw EOFException("Control connection closed")
+                                WireProtocol.decodeJson<ControlMessage>(cipher.decrypt(bytes))
+                            }
+                            stateChanged.onReceive { null }
+                            qualityRequests.onReceive {
+                                requestedQuality = it
+                                null
+                            }
+                            activeProbe.onReceive {
+                                probeRequested = true
+                                null
+                            }
+                        }
+                        val quality = requestedQuality
+                        if (quality != null) {
+                            send(output, cipher, ControlMessage.SetAudioQuality(quality))
+                            continue
+                        }
+                        if (probeRequested) {
+                            if (mic != null || runningSpeaker != null) {
+                                val now = SystemClock.elapsedRealtime().toULong()
+                                pendingPing = now
+                                send(output, cipher, ControlMessage.Ping(now))
+                            }
+                            continue
+                        }
+                        if (message is ControlMessage.Ping) {
+                            send(output, cipher, ControlMessage.Pong(message.timestampMs))
+                            continue
+                        }
+                        if (message is ControlMessage.Pong && message.timestampMs == pendingPing) {
+                            rttMs = (SystemClock.elapsedRealtime() - message.timestampMs.toLong())
+                                .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                            pendingPing = null
+                        }
+                        if (configChanged.getAndSet(false)) {
+                            val config = settings.load()
+                            requestedMic = requestedMic?.copy(ns = config.noiseSuppression, gain = config.micGainDb)
+                            syncSpeakerVolume = config.syncVolume
+                        }
+                        handle(message)
+                        updateStreams(this)
+                        val active = mic != null || runningSpeaker != null
+                        send(output, cipher, publish(if (active) ConnectionPhase.Active else ConnectionPhase.Standby,
+                            pc, mic != null, runningSpeaker != null, rttMs,
+                            mic?.codec ?: runningSpeaker?.codec, configuredCodec))
+                        if (active && meterJob == null) {
+                            val audio = checkNotNull(engine)
+                            meterJob = launch {
+                                var probeAt = SystemClock.elapsedRealtime() + 5_000
+                                while (isActive) {
+                                    val levels = audio.packedLevels()
+                                    synchronized(socketLock) {
+                                        val current = liveSnapshot.value
+                                        if (!stopped && current.phase == ConnectionPhase.Active) {
+                                            liveSnapshot.value = current.copy(
+                                                micLevel = if (current.micActive) (levels ushr 32) / 32768f else 0f,
+                                                speakerLevel = if (current.speakerActive) (levels and 0xffffffffL) / 32768f else 0f,
+                                            )
+                                        }
+                                    }
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now >= probeAt) {
+                                        activeProbe.trySend(Unit)
+                                        probeAt = now + 5_000
+                                    }
+                                    delay(50)
+                                }
+                            }
+                            val now = SystemClock.elapsedRealtime().toULong()
+                            pendingPing = now
+                            send(output, cipher, ControlMessage.Ping(now))
+                        }
+                    }
+                } finally {
+                    synchronized(socketLock) {
+                        if (audioQualityRequests === qualityRequests) audioQualityRequests = null
+                        qualityRequests.close()
+                    }
+                    runCatching { tcp.close() }
+                    udp?.close()
+                    withContext(NonCancellable) {
+                        reader.cancelAndJoin()
+                        meterJob?.cancelAndJoin()
+                        cancelMic()
+                        speakerJob?.cancelAndJoin()
+                        engine?.close()
+                        engine = null
+                        resetAudio()
+                    }
+                }
+            }
+
+        private fun handle(message: ControlMessage?) {
+            when (message) {
+                is ControlMessage.AudioQuality -> {
+                    configuredCodec = message.codec
+                    Log.i(TAG, "PC audio quality=${message.codec}")
+                    synchronized(socketLock) {
+                        if (!stopped) audioQualityRequests = qualityRequests
+                    }
+                }
+                is ControlMessage.StartMic -> {
+                    Log.i(TAG, "StartMic stream=${message.streamId} codec=${message.codec}")
+                    requestedMic = Mic(message.streamId, message.codec, message.noiseSuppression, message.gainDb, noiseGateDb)
+                }
+                is ControlMessage.StopMic -> {
+                    Log.i(TAG, "StopMic stream=${message.streamId}")
+                    if (requestedMic?.id == message.streamId) requestedMic = null
+                }
+                is ControlMessage.StartSpeaker -> {
+                    Log.i(TAG, "StartSpeaker stream=${message.streamId} codec=${message.codec} frameMs=${frameMs(message.codec)} volume=${message.volume} muted=${message.muted}")
+                    speaker = Speaker(message.streamId, message.codec)
+                    pcSpeakerVolume = message.volume
+                    pcSpeakerMuted = message.muted
+                }
+                is ControlMessage.StopSpeaker -> {
+                    Log.i(TAG, "StopSpeaker stream=${message.streamId}")
+                    if (speaker?.id == message.streamId) speaker = null
+                }
+                is ControlMessage.SetSpeakerVolume -> {
+                    Log.i(TAG, "SetSpeakerVolume volume=${message.volume} muted=${message.muted}")
+                    pcSpeakerVolume = message.volume
+                    pcSpeakerMuted = message.muted
+                }
+                is ControlMessage.SetMicConfig -> {
+                    noiseGateDb = message.noiseGateDb
+                    requestedMic = requestedMic?.copy(ns = message.noiseSuppression, gain = message.gainDb, gate = noiseGateDb)
+                }
+                else -> Unit
+            }
+        }
+
+        private suspend fun updateStreams(sessionScope: CoroutineScope) {
+            val nextMic = requestedMic.takeUnless { privacyMuted.get() }
+            val nextSpeaker = speaker
+            val restartMic = nextMic?.id != mic?.id || nextMic?.codec != mic?.codec || nextMic?.ns != mic?.ns
+            val restartSpeaker = runningSpeaker != nextSpeaker
+            if (restartMic) {
+                cancelMic()
+            }
+            if (restartSpeaker) {
+                speakerJob?.cancelAndJoin()
+                speakerJob = null
+            }
+            val profile = computeAudioProfile(nextMic != null, nextSpeaker != null)
+            val oldProfile = computeAudioProfile(mic != null, runningSpeaker != null)
+            if (profile == AudioProfile.Idle) {
+                meterJob?.cancelAndJoin()
+                meterJob = null
+                engine?.close()
+                engine = null
+                resetAudio()
+                udp?.close()
+                udp = null
+                mic = null
+                runningSpeaker = null
+                return
+            }
+            prepareActiveAudio(profile)
+            val connection = udp ?: DatagramSocket().also {
+                udp = it
+                runCatching { network?.bindSocket(it) }
+                    .onFailure { err -> Log.w(TAG, "UDP bindSocket failed, continuing with default route: ${err.message}") }
+                runCatching { it.trafficClass = 0xB8 }
+                it.connect(tcp.inetAddress, udpPort)
+                it.soTimeout = 40
+            }
+            if (restartMic && nextMic != null) {
+                // Establish the route while the microphone hardware is starting.
+                try {
+                    sendUdp(connection, header(nextMic.id, flags(nextMic.codec, false) or BIND, micTimestamp), EMPTY)
+                    Log.i(TAG, "Sent initial UDP_BIND mic stream=${nextMic.id}")
+                } catch (e: IOException) {
+                    // Windows can also learn the return address from the first mic frame.
+                    Log.w(TAG, "Initial UDP_BIND mic stream=${nextMic.id} failed: ${e.message}")
+                }
+            }
+            val audio = engine ?: NativeAudioEngine().also { engine = it }
+            val speakerGain = when {
+                localSpeakerMute.get() || (syncSpeakerVolume && pcSpeakerMuted) -> 0f
+                syncSpeakerVolume -> pcSpeakerVolume
+                else -> 1f
+            }
+            audio.setSpeakerGain(speakerGain)
+            if (oldProfile != profile) Log.i(TAG, "Stream profile $oldProfile -> $profile")
+            if (restartMic) {
+                val operation = if (nextMic == null) "stopMic" else "startMic"
+                logStreamResult(operation) {
+                    if (nextMic == null) audio.stopMic() else audio.startMic(nextMic.codec, nextMic.ns, nextMic.gain)
+                }
+            }
+            if (restartSpeaker) {
+                val operation = if (nextSpeaker == null) "stopSpeaker" else "startSpeaker"
+                logStreamResult(operation) {
+                    if (nextSpeaker == null) audio.stopSpeaker() else audio.startSpeaker(nextSpeaker.codec)
+                }
+            }
+            nextMic?.let {
+                audio.setMicGain(it.gain)
+                audio.setMicNoiseGate(it.gate)
+            }
+            if (restartMic && nextMic != null) {
+                micJob = sessionScope.launch(Dispatchers.IO) { transmitMic(connection, audio, nextMic) }
+            }
+            if (restartSpeaker && nextSpeaker != null) {
+                Log.i(TAG, "Sending initial UDP_BIND speaker stream=${nextSpeaker.id} to ${tcp.inetAddress.hostAddress}:$udpPort")
+                sendUdp(connection, header(nextSpeaker.id, flags(nextSpeaker.codec, true) or BIND, 0u), EMPTY)
+                speakerJob = sessionScope.launch(Dispatchers.IO) { receiveSpeaker(connection, audio, nextSpeaker) }
+            }
+            mic = nextMic
+            runningSpeaker = nextSpeaker
+        }
+
+        private suspend fun cancelMic() {
+            val job = micJob ?: return
+            job.cancel()
+            engine?.wakeMic()
+            job.join()
+            micJob = null
+        }
+
+        private inline fun logStreamResult(operation: String, action: () -> Boolean) {
+            try {
+                val success = action()
+                Log.i(TAG, "$operation success=$success")
+                check(success) { "$operation failed" }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.e(TAG, "$operation failed", e)
+                throw e
+            }
+        }
+
+        private fun header(id: UShort, flags: Int, timestamp: UInt): AudioPacketHeader {
+            val seq = sequence.getAndIncrement().toUInt()
+            check(seq != UInt.MAX_VALUE) { "UDP sequence exhausted" }
+            return AudioPacketHeader(flags.toUByte(), id, seq, timestamp, token)
+        }
+
+        private fun sendUdp(socket: DatagramSocket, header: AudioPacketHeader, bytes: ByteArray) {
+            val encrypted = sealAudioPacket(keys.kUdpMic, header, bytes)
+            socket.send(DatagramPacket(encrypted, encrypted.size))
+        }
+
+        private suspend fun transmitMic(socket: DatagramSocket, audio: NativeAudioEngine, mic: Mic) {
+            val context = currentCoroutineContext()
+            val buffer = ByteArray(UDP_BUFFER_SIZE)
+            val encrypted = ByteArray(UDP_BUFFER_SIZE)
+            val datagram = DatagramPacket(encrypted, encrypted.size)
+            val baseFlags = flags(mic.codec, false)
+            val frameSamples = mic.codec.frameSamples.toInt()
+            val silenceThreshold = mic.codec.sampleRate.toInt() * 150 / 1000
+            try {
+                AudioPacketCipher(keys.kUdpMic).use { cipher ->
+                    withAudioThreadPriority {
+                        var sent = 0L
+                        var silentSamples = 0
+                        var lastSilenceAt = Long.MIN_VALUE
+                        while (context.isActive) {
+                            val size = audio.waitReadEncodedMicFrame(buffer)
+                            if (!context.isActive) break
+                            if (size == 0) continue
+                            val timestamp = micTimestamp
+                            micTimestamp += frameSamples.toUInt()
+                            if (privacyMuted.get()) {
+                                silentSamples = 0
+                                lastSilenceAt = Long.MIN_VALUE
+                                continue
+                            }
+                            if (audio.isLastMicFrameSilent()) {
+                                if (silentSamples <= silenceThreshold) silentSamples += frameSamples
+                            } else {
+                                silentSamples = 0
+                                lastSilenceAt = Long.MIN_VALUE
+                            }
+                            val dtx = silentSamples > silenceThreshold
+                            if (dtx) {
+                                val now = SystemClock.elapsedRealtime()
+                                if (lastSilenceAt != Long.MIN_VALUE && now - lastSilenceAt < 200L) continue
+                                lastSilenceAt = now
+                            }
+                            val packetFlags = if (dtx) baseFlags or DTX_SILENCE else baseFlags
+                            datagram.length = cipher.seal(header(mic.id, packetFlags, timestamp),
+                                if (dtx) EMPTY else buffer, if (dtx) 0 else size, encrypted)
+                            socket.send(datagram)
+                            sent++
+                            if (sent == 1L || sent % 500L == 0L) {
+                                Log.i(TAG, "UDP microphone packets sent=$sent stream=${mic.id}")
+                            }
+                        }
+                    }
+                }
+            } finally {
+                audio.wakeMic()
+            }
+        }
+
+        private suspend fun receiveSpeaker(socket: DatagramSocket, audio: NativeAudioEngine, speaker: Speaker) =
+            coroutineScope {
+                val frameMs = frameMs(speaker.codec)
+                val jitter = AdaptiveJitterBuffer<SpeakerPacket>(frameMs.toUInt(), 20u, 80u)
+                // More slots than the jitter buffer's maximum 32-packet span.
+                val slots = Array(64) { SpeakerPacket() }
+                val streamReplay = ReplayWindow()
+                val jitterLock = Any()
+                val playout = launch(Dispatchers.IO) {
+                    val context = currentCoroutineContext()
+                    val payload = ByteArray(UDP_BUFFER_SIZE)
+                    val periodNs = frameMs * 1_000_000L
+                    withAudioThreadPriority {
+                        var decodeErrors = 0
+                        val frameSamples = speaker.codec.frameSamples.toInt()
+                        val target = speaker.codec.sampleRate.toInt() * 30 / 1000
+                        while (context.isActive) {
+                            val deadline = System.nanoTime() + periodNs
+                            var queued = audio.queuedSpeakerFrames()
+                            val jitterFrames = synchronized(jitterLock) {
+                                // Keep ordinary arrival bursts intact even when the estimated target falls.
+                                jitter.trimExcess(80 / frameMs)
+                                jitter.bufferedSpanMs().toInt() * frameSamples / frameMs
+                            }
+                            audio.updateSpeakerDriftHint(queued + jitterFrames, target + frameSamples)
+                            while (queued < target && context.isActive) {
+                                val packet = synchronized(jitterLock) {
+                                    // The native queue can cover a brief gap between received packets.
+                                    if (queued > 0 && jitter.bufferedSpanMs() == 0u) return@synchronized Int.MIN_VALUE
+                                    val outcome = jitter.pop()
+                                    val source = when (outcome) {
+                                        is PopOutcome.Frame -> outcome.value
+                                        PopOutcome.MissingForPlc -> jitter.peekNext()
+                                        PopOutcome.Underrun -> null
+                                    }
+                                    if (outcome == PopOutcome.Underrun) {
+                                        Int.MIN_VALUE
+                                    } else {
+                                        val size = source?.size ?: 0
+                                        if (source != null && size > 0) {
+                                            source.bytes.copyInto(payload, endIndex = size)
+                                        }
+                                        if (outcome == PopOutcome.MissingForPlc) -size else size
+                                    }
+                                }
+                                if (packet == Int.MIN_VALUE) break
+                                val written = when {
+                                    packet < 0 -> audio.writeEncodedSpeakerFec(payload, -packet)
+                                    packet == 0 -> audio.decodeSpeakerPlc()
+                                    else -> audio.writeEncodedSpeakerFrame(payload, packet)
+                                }
+                                if (!written) {
+                                    if (decodeErrors < 5) {
+                                        decodeErrors++
+                                        Log.w(TAG, "Speaker decode/write failed (#$decodeErrors): stream=${speaker.id} codec=${speaker.codec} payloadBytes=${kotlin.math.abs(packet)}")
+                                    }
+                                    if (packet <= 0 || !audio.decodeSpeakerPlc()) break
+                                }
+                                // Limit each refill even if a callback consumes frames mid-tick.
+                                queued += frameSamples
+                            }
+                            while (context.isActive) {
+                                val remaining = deadline - System.nanoTime()
+                                if (remaining <= 0L) break
+                                LockSupport.parkNanos(remaining)
+                            }
+                        }
+                    }
+                }
+                val context = currentCoroutineContext()
+                val bytes = ByteArray(UDP_BUFFER_SIZE)
+                val plaintext = ByteArray(UDP_BUFFER_SIZE)
+                val datagram = DatagramPacket(bytes, bytes.size)
+                var receivedCount = 0L
+                var decryptErrors = 0
+                var droppedFlags = 0
+                var bindErrors = 0
+                var lastBindAt = SystemClock.elapsedRealtime()
+                try {
+                    AudioPacketCipher(keys.kUdpSpk).use { cipher ->
+                        withAudioThreadPriority {
+                            while (context.isActive) {
+                                if (receivedCount == 0L && SystemClock.elapsedRealtime() - lastBindAt >= 250L) {
+                                    runCatching {
+                                        sendUdp(socket, header(speaker.id, flags(speaker.codec, true) or BIND, 0u), EMPTY)
+                                    }.onFailure { e ->
+                                        if (bindErrors < 5) {
+                                            bindErrors++
+                                            Log.w(TAG, "UDP_BIND speaker retry failed (#$bindErrors): stream=${speaker.id} target=${tcp.inetAddress.hostAddress}:$udpPort", e)
+                                        }
+                                    }
+                                    lastBindAt = SystemClock.elapsedRealtime()
+                                }
+                                try {
+                                    datagram.length = bytes.size
+                                    socket.receive(datagram)
+                                } catch (_: SocketTimeoutException) {
+                                    continue
+                                }
+                                val opened = try {
+                                    cipher.open(streamReplay, bytes, datagram.length, plaintext)
+                                } catch (e: Exception) {
+                                    if (decryptErrors < 5) {
+                                        decryptErrors++
+                                        Log.w(TAG, "UDP speaker decrypt/replay error (#$decryptErrors): ${e.message}")
+                                    }
+                                    null
+                                } ?: continue
+                                val (header, size) = opened
+                                val wireFlags = header.flags.toInt()
+                                if (header.sessionTokenLow32 != token || header.streamId != speaker.id ||
+                                    wireFlags and SPEAKER == 0 || wireFlags and BIND != 0 ||
+                                    wireFlags and RAW_PCM != flags(speaker.codec, false)) {
+                                    if (droppedFlags < 5) {
+                                        droppedFlags++
+                                        Log.w(TAG, "UDP speaker packet dropped: token=${header.sessionTokenLow32} vs $token, stream=${header.streamId} vs ${speaker.id}, flags=$wireFlags")
+                                    }
+                                    continue
+                                }
+                                receivedCount++
+                                val shouldLog = receivedCount == 1L || receivedCount % 500L == 0L
+                                val stats = synchronized(jitterLock) {
+                                    val dtx = wireFlags and DTX_SILENCE != 0
+                                    if (dtx) jitter.resetTiming()
+                                    val slot = slots[header.seq.toInt() and (slots.size - 1)]
+                                    if (jitter.push(header.seq, SystemClock.elapsedRealtime().toULong(), slot)) {
+                                        slot.size = if (dtx) 0 else size
+                                        if (slot.size > 0) plaintext.copyInto(slot.bytes, endIndex = slot.size)
+                                    }
+                                    if (dtx) jitter.resetTiming()
+                                    if (shouldLog) jitter.stats() else null
+                                }
+                                if (stats != null) {
+                                    Log.i(TAG, "UDP speaker packets received=$receivedCount seq=${header.seq} " +
+                                        "payloadBytes=$size missing=${stats.missing} dropped=${stats.dropped} " +
+                                        "jitterMs=${stats.jitterMs} queuedFrames=${audio.queuedSpeakerFrames()}")
+                                }
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    if (isActive) Log.e(TAG, "UDP speaker receive failed: stream=${speaker.id}", e)
+                    throw e
+                } finally {
+                    playout.cancel()
+                }
+            }
+    }
+
+    // Only wrap non-suspending loops, so priority never leaks to another coroutine or thread.
+    private inline fun withAudioThreadPriority(block: () -> Unit) {
+        val tid = Process.myTid()
+        val previous = runCatching { Process.getThreadPriority(tid) }.getOrNull()
+        if (previous != null) {
+            runCatching { Process.setThreadPriority(tid, Process.THREAD_PRIORITY_URGENT_AUDIO) }
+        }
+        try {
+            block()
+        } finally {
+            if (previous != null) runCatching { Process.setThreadPriority(tid, previous) }
+        }
+    }
+
+    private fun readControl(input: DataInputStream, tagBytes: Int): ByteArray {
+        val header = ByteArray(12).also(input::readFully)
+        val length = ByteBuffer.wrap(header, 8, 4).int
+        if (length !in 1..65_536) throw IOException("Invalid control frame length")
+        return header.copyOf(12 + length + tagBytes).also { input.readFully(it, 12, length + tagBytes) }
+    }
+
+    private fun send(output: DataOutputStream, cipher: ControlCipher, message: ControlMessage) {
+        output.write(cipher.encrypt(WireProtocol.encodeJson<ControlMessage>(message)))
+        output.flush()
+    }
+
+    private fun frameMs(codec: CodecPreset): Int = (codec.frameSamples.toInt() * 1000) / codec.sampleRate.toInt()
+
+    private fun flags(codec: CodecPreset, speaker: Boolean): Int =
+        (if (speaker) SPEAKER else 0) or (if (codec == CodecPreset.RawPcm5ms) RAW_PCM else 0)
+
+    private fun prepareActiveAudio(profile: AudioProfile) = synchronized(socketLock) {
+        check(!stopped)
+        acquirePower()
+        routing.applyProfile(profile)
+    }
+
+    private fun resetAudio() = synchronized(socketLock) {
+        releasePower()
+        if (!stopped) routing.applyProfile(AudioProfile.Idle)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquirePower() {
+        if (wakeLock != null) return
+        val power = getSystemService(PowerManager::class.java)
+        val wifi = applicationContext.getSystemService(WifiManager::class.java)
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WrenAudio:active").apply {
+            setReferenceCounted(false)
+        }
+        try {
+            wakeLock?.acquire()
+            wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "WrenAudio:active").apply {
+                setReferenceCounted(false)
+            }
+            wifiLock?.acquire()
+        } catch (e: RuntimeException) {
+            releasePower()
+            throw e
+        }
+    }
+
+    private fun releasePower() = synchronized(socketLock) {
+        wifiLock?.let { if (it.isHeld) it.release() }
+        wifiLock = null
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+    }
+
+    private fun publish(
+        phase: ConnectionPhase,
+        pc: PairedPc? = null,
+        mic: Boolean = false,
+        speaker: Boolean = false,
+        rtt: Int? = null,
+        codec: CodecPreset? = null,
+        configuredCodec: CodecPreset? = null,
+    ): ControlMessage.PhoneState = synchronized(socketLock) {
+        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) ?: 0
+        val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val pct = (level * 100 / scale.coerceAtLeast(1)).coerceIn(0, 100)
+        val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, 0)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val muted = privacyMuted.get()
+        val route = if (!stopped) routing.activeRoute() else "Speaker"
+        if (!stopped) {
+            val previous = liveSnapshot.value
+            val next = StandbySnapshot(phase, computeAudioProfile(mic, speaker), pc, mic, speaker,
+                muted, pct, charging, route, if (mic) previous.micLevel else 0f,
+                if (speaker) previous.speakerLevel else 0f, rtt, localSpeakerMute.get(), codec, configuredCodec)
+            liveSnapshot.value = next
+            if (previous.phase != next.phase || previous.privacyMuted != next.privacyMuted) {
+                refreshNotification()
+            }
+        }
+        ControlMessage.PhoneState(mic, speaker, muted, pct.toUByte(), charging, route, audioQualityControl = true)
+    }
+
+    private fun refreshNotification() {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+    }
+
+    private fun notification(): Notification {
+        val status = when (liveSnapshot.value.phase) {
+            ConnectionPhase.Active -> R.string.status_active
+            ConnectionPhase.Standby -> R.string.status_standby
+            else -> R.string.status_connecting
+        }
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_wren)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(status))
+            .setContentIntent(activityIntent(this))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .addAction(Notification.Action.Builder(null,
+                getString(if (privacyMuted.get()) R.string.privacy_unmute else R.string.privacy_mute),
+                action(ACTION_PRIVACY_MUTE, 1)).build())
+            .addAction(Notification.Action.Builder(null, getString(R.string.stop_standby), action(ACTION_STOP, 2)).build())
+            .build()
+    }
+
+    private fun action(value: String, request: Int): PendingIntent = PendingIntent.getService(this, request,
+        Intent(this, StandbyService::class.java).setAction(value), PendingIntent.FLAG_IMMUTABLE)
+
+    companion object {
+        private const val TAG = "WrenAudio"
+        private const val CHANNEL_ID = "wrenaudio.standby"
+        private const val NOTIFICATION_ID = 310
+        private const val ACTION_STOP = "dev.wrenaudio.app.STOP"
+        private const val ACTION_PRIVACY_MUTE = "dev.wrenaudio.app.PRIVACY"
+        internal const val ACTION_RESUME = "dev.wrenaudio.app.RESUME"
+        const val ACTION_TOGGLE_SPEAKER_MUTE = "dev.wrenaudio.app.SPEAKER_MUTE"
+        const val ACTION_RELOAD_CONFIG = "dev.wrenaudio.app.RELOAD_CONFIG"
+        const val ACTION_SET_AUDIO_QUALITY = "dev.wrenaudio.app.SET_AUDIO_QUALITY"
+        const val EXTRA_AUDIO_QUALITY = "dev.wrenaudio.app.AUDIO_QUALITY"
+        const val EXTRA_PAIRED_LIST_CHANGED = "dev.wrenaudio.app.PAIRED_LIST_CHANGED"
+        const val ACTION_STOP_STANDBY = ACTION_STOP
+        const val ACTION_TOGGLE_PRIVACY_MUTE = ACTION_PRIVACY_MUTE
+        private const val SPEAKER = 1
+        private const val RAW_PCM = 2
+        private const val BIND = 4
+        private const val DTX_SILENCE = 8
+        private const val UDP_BUFFER_SIZE = 2048
+        private val EMPTY = ByteArray(0)
+        private val liveSnapshot = MutableStateFlow(StandbySnapshot())
+        val snapshot: StateFlow<StandbySnapshot> = liveSnapshot.asStateFlow()
+
+        internal fun activityIntent(context: Context, resume: Boolean = false): PendingIntent =
+            PendingIntent.getActivity(context, if (resume) 1 else 0,
+                Intent(context, MainActivity::class.java).apply {
+                    if (resume) action = ACTION_RESUME
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }, PendingIntent.FLAG_IMMUTABLE)
+
+        internal fun createNotificationChannel(context: Context) {
+            context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, context.getString(R.string.standby_channel), NotificationManager.IMPORTANCE_LOW)
+                    .apply { setSound(null, null); enableVibration(false); setShowBadge(false) }
+            )
+        }
+
+        internal fun postResumeNotification(context: Context) {
+            createNotificationChannel(context)
+            context.getSystemService(NotificationManager::class.java).notify(311,
+                Notification.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_wren)
+                    .setContentTitle(context.getString(R.string.app_name))
+                    .setContentText(context.getString(R.string.resume_standby))
+                    .setContentIntent(activityIntent(context, resume = true))
+                    .setAutoCancel(true)
+                    .setShowWhen(false)
+                    .build())
+        }
+    }
+}

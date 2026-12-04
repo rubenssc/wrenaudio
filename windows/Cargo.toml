@@ -1,0 +1,15 @@
+[workspace]
+members = [
+    "crates/wrenaudio-protocol",
+    "crates/wrenaudio-audio",
+    "crates/wrenaudio-net",
+    "crates/wrenaudio-app",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/rubenssc/wrenaudio"
+authors = ["Ruben Chaudhary <146335867+rubenssc@users.noreply.github.com>"]

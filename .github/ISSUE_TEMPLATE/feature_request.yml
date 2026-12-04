@@ -1,0 +1,18 @@
+name: Feature Request
+description: Propose a new feature or improvement for WrenAudio
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Goal
+      description: What workflow or limitation does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you'd like it to work without regressing standby battery/RAM or latency.
+    validations:
+      required: true
