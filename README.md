@@ -14,6 +14,17 @@
 
 ---
 
+## Android in action
+
+Screens captured in the Android app during a local demo session.
+
+<p align="center">
+  <a href="assets/showcase/android-standby.webp"><img src="assets/showcase/android-standby.webp" width="376" alt="Ready on demand. The WrenAudio Home screen shows Studio PC connected in standby, with microphone and speaker controls below." /></a>
+  <a href="assets/showcase/android-pairing.webp"><img src="assets/showcase/android-pairing.webp" width="376" alt="Pair securely. The pairing screen offers Scan code and Enter code, with fields for the PC address, port, and six-digit PIN." /></a><br />
+  <a href="assets/showcase/android-computers.webp"><img src="assets/showcase/android-computers.webp" width="376" alt="Manage computers. The Computers tab shows Studio PC as connected and offers controls to manage the pairing." /></a>
+  <a href="assets/showcase/android-quality.webp"><img src="assets/showcase/android-quality.webp" width="376" alt="Set audio quality. The Settings screen shows Fast, Balanced, and Lossless audio quality, plus microphone boost and noise reduction." /></a>
+</p>
+
 ## Why WrenAudio?
 
 Most wireless phone-microphone apps keep your phone awake, burn battery continuously, or stream uncompressed audio over unencrypted sockets. **WrenAudio** is built around four core engineering goals:
