@@ -108,9 +108,6 @@ fun HomeScreen(
             if (connected && !needsPairing) {
                 val telemetry = buildList {
                     session.rttMs?.let { add("$it ms") }
-                    if (session.batteryPct > 0 || session.charging) {
-                        add("${session.batteryPct}% battery" + if (session.charging) " charging" else "")
-                    }
                     session.route.takeIf { it.isNotBlank() }?.let { add(it) }
                 }.joinToString(" · ")
                 if (telemetry.isNotEmpty()) {
