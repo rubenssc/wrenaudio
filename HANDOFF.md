@@ -2,10 +2,11 @@
 
 ## Last Updated
 
-- 2026-12-04 23:18 (+05:45) · Codex (Standalone)
+- 2026-12-04 23:22 (+05:45) · Codex (Standalone)
 
 ## Current Status & Recent Progress
 
+- Removed the square blue Windows tab fill. The installed console uses a blue selection underline and a light underline when keyboard focus moves to an inactive tab. Verified all three tabs with mouse and keyboard, plus strict Clippy, 33 tests, and the release build.
 - Installed the tray fix at `windows/target/release/wrenaudio.exe`. The app started hidden with `--minimized`, opened on a normal launch, and reopened on the same process after closing the console to the tray.
 - Tray actions and repeat launches now wake the Windows message loop directly. Left-click opens the console and right-click opens its menu. A native Quit menu event passed automated dispatch and hidden-window wake checks. All 33 Windows tests, strict Clippy, and the release build passed.
 - The Windows console now uses opaque surfaces and a fixed top strip for Overview, Routing, Settings, and Pair phone. The floating glass renderer, ambient glow, and extra bottom scroll padding were removed. The Windows design spec is in `design-system/wrenaudio/MASTER.md`.
