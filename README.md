@@ -17,6 +17,7 @@
   <a href="#how-it-works">How it works</a> ·
   <a href="#audio-quality">Audio quality</a> ·
   <a href="#security-and-privacy">Security</a> ·
+  <a href="#download">Download</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="#architecture">Architecture</a>
 </p>
@@ -73,6 +74,17 @@ See [SECURITY.md](SECURITY.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md) for the 
 - Windows 10 or 11 (x64), plus a virtual audio cable (such as VB-Audio Virtual Cable) for microphone or dedicated speaker routing.
 - Android 10 (API 29) or newer. Hardware Liquid Glass blur and refraction apply on Android 12+ and 13+.
 - Both devices on the same local Wi-Fi network or private VPN (such as Tailscale), with TCP `48120` and UDP `48121` reachable.
+
+## Download
+
+Prebuilt binaries for Windows and Android are published on [GitHub Releases](https://github.com/rubenssc/wrenaudio/releases/latest):
+
+- **Windows installer:** `WrenAudio-Setup-<version>-x64.exe` (per-user install, Start Menu shortcut, optional autostart, clean uninstall)
+- **Windows portable:** `wrenaudio-<version>-windows-x64-portable.zip` (standalone `wrenaudio.exe`)
+- **Android app:** `wrenaudio-<version>-android.apk` (signed release APK for Android 10+)
+- **Checksums:** `SHA256SUMS.txt`
+
+Windows binaries are currently unsigned, so Microsoft Defender SmartScreen may show a warning on first launch until signing reputation is established.
 
 ## Getting started
 
@@ -136,7 +148,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROTOCOL.md](docs/PROTOC
 | `windows/` | Rust workspace (`wrenaudio-protocol`, `wrenaudio-audio`, `wrenaudio-net`, `wrenaudio-app`) |
 | `android/` | Kotlin and Jetpack Compose app (`dev.wrenaudio.app`) with C++20 Oboe/`libopus` JNI engine |
 | `protocol/` | RFC-verified crypto and wire-framing test vectors (`test_vectors.json`) |
-| `docs/` | Architecture notes, wire protocol specification, and Windows virtual cable guide |
+| `docs/` | Architecture notes, wire protocol specification, virtual cable guide, and [release runbook](docs/RELEASING.md) |
+| `packaging/` | Windows Inno Setup 6 installer script (`packaging/windows/wrenaudio.iss`) |
+| `scripts/` | Local release packaging script (`scripts/build-release.ps1`) |
 | `design-system/` | UI design guides for Windows ([MASTER.md](design-system/wrenaudio/MASTER.md)) and Android ([ANDROID.md](design-system/wrenaudio/ANDROID.md)) |
 | `assets/` | Brand SVGs, Windows tray state icons, and README screenshots |
 

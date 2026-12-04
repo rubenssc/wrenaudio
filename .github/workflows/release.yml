@@ -1,0 +1,156 @@
+name: Release
+
+"on":
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release artifact version (defaults to 0.1.0 on branches)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_VERSION: ${{ (github.ref_type == 'tag' && github.ref_name) || inputs.version || '0.1.0' }}
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows -> target
+      - name: Resolve release version
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_VERSION -creplace '^v', ''
+          if ($version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z]+(?:[.+-][0-9A-Za-z]+)*)?\z') {
+            throw "Expected a version such as 0.1.0 or v0.1.0."
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - name: Check formatting
+        working-directory: windows
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        working-directory: windows
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run tests
+        working-directory: windows
+        run: cargo test --workspace
+      - name: Build release binary
+        working-directory: windows
+        run: cargo build --release --bin wrenaudio
+      - name: Package Windows release
+        shell: pwsh
+        run: |
+          $binary = (Resolve-Path "windows\target\release\wrenaudio.exe").Path
+          $output = New-Item -ItemType Directory -Path "dist\v$env:VERSION" -Force
+          $portable = Join-Path $output.FullName "wrenaudio-$env:VERSION-windows-x64-portable.zip"
+          Compress-Archive -LiteralPath @($binary, "LICENSE-MIT", "LICENSE-APACHE", "README.md") -DestinationPath $portable -Force
+
+          $iscc = (Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
+              choco install innosetup --yes --no-progress
+              if ($LASTEXITCODE -ne 0) { throw "Inno Setup 6 installation failed." }
+            }
+          }
+          & $iscc "/DAppVersion=$env:VERSION" "/DBinaryPath=$binary" "/DOutputDir=$($output.FullName)" "packaging\windows\wrenaudio.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }
+          if (-not (Test-Path -LiteralPath (Join-Path $output.FullName "WrenAudio-Setup-$env:VERSION-x64.exe") -PathType Leaf)) {
+            throw "Inno Setup did not produce the expected installer."
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            dist/v${{ env.VERSION }}/wrenaudio-${{ env.VERSION }}-windows-x64-portable.zip
+            dist/v${{ env.VERSION }}/WrenAudio-Setup-${{ env.VERSION }}-x64.exe
+          if-no-files-found: error
+
+  android-release:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release version
+        run: |
+          version="${RELEASE_VERSION#v}"
+          version_pattern='^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z]+([.+-][0-9A-Za-z]+)*)?$'
+          if [[ ! "$version" =~ $version_pattern ]]; then
+            echo "Expected a version such as 0.1.0 or v0.1.0." >&2
+            exit 1
+          fi
+          printf 'VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK, CMake and build tools
+        run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run JVM unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest
+      - name: Build and verify signed APK
+        env:
+          WRENAUDIO_KEYSTORE_BASE64: ${{ secrets.WRENAUDIO_KEYSTORE_BASE64 }}
+          WRENAUDIO_KEYSTORE_PASSWORD: ${{ secrets.WRENAUDIO_KEYSTORE_PASSWORD }}
+          WRENAUDIO_KEY_ALIAS: ${{ secrets.WRENAUDIO_KEY_ALIAS }}
+          WRENAUDIO_KEY_PASSWORD: ${{ secrets.WRENAUDIO_KEY_PASSWORD }}
+        run: |
+          for secret in WRENAUDIO_KEYSTORE_BASE64 WRENAUDIO_KEYSTORE_PASSWORD WRENAUDIO_KEY_ALIAS WRENAUDIO_KEY_PASSWORD; do
+            if [[ ! "${!secret}" =~ [^[:space:]] ]]; then
+              echo "::error::Missing required signing secret: $secret"
+              exit 1
+            fi
+          done
+          export WRENAUDIO_KEYSTORE_PATH="$RUNNER_TEMP/wrenaudio-release.jks"
+          trap 'rm -f -- "$WRENAUDIO_KEYSTORE_PATH"' EXIT
+          (umask 077; printf '%s' "$WRENAUDIO_KEYSTORE_BASE64" | base64 --decode > "$WRENAUDIO_KEYSTORE_PATH")
+          unset WRENAUDIO_KEYSTORE_BASE64
+          ./gradlew assembleRelease
+          apk="app/build/outputs/apk/release/app-release.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          mkdir -p "../dist/v$VERSION"
+          cp "$apk" "../dist/v$VERSION/wrenaudio-$VERSION-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: dist/v${{ env.VERSION }}/wrenaudio-${{ env.VERSION }}-android.apk
+          if-no-files-found: error
+
+  publish-release:
+    runs-on: ubuntu-latest
+    needs: [windows-release, android-release]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets/
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: sha256sum -- *.zip *.exe *.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: release-assets/*
+          generate_release_notes: true

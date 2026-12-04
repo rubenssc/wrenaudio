@@ -11,3 +11,4 @@
 -keep class org.bouncycastle.crypto.signers.Ed25519** { *; }
 -keep class org.bouncycastle.math.ec.rfc7748.** { *; }
 -keep class org.bouncycastle.math.ec.rfc8032.** { *; }
+-keep class dev.wrenaudio.app.audio.NativeAudioEngine { native <methods>; }

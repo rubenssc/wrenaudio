@@ -1,0 +1,27 @@
+1 ICON "wrenaudio.ico"
+
+1 VERSIONINFO
+ FILEVERSION 0,1,0,0
+ PRODUCTVERSION 0,1,0,0
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "WrenAudio"
+            VALUE "FileDescription", "WrenAudio - Low-latency wireless microphone and speaker bridge"
+            VALUE "FileVersion", "0.1.0"
+            VALUE "InternalName", "wrenaudio"
+            VALUE "LegalCopyright", "Copyright (c) WrenAudio Contributors (MIT OR Apache-2.0)"
+            VALUE "OriginalFilename", "wrenaudio.exe"
+            VALUE "ProductName", "WrenAudio"
+            VALUE "ProductVersion", "0.1.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
