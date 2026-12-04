@@ -2,10 +2,11 @@
 
 ## Last Updated
 
-- 2026-12-04 23:27 (+05:45) · Codex (Standalone)
+- 2026-12-04 23:36 (+05:45) · Antigravity (Gemini)
 
 ## Current Status & Recent Progress
 
+- Rewrote and restructured `README.md` for GitHub publication: added section jump links, organized How it works (standby, wake-on-demand, zero-touch routing, audio pipeline/AEC), added an Audio quality table, Security and privacy, Requirements, end-to-end Getting started (virtual cable, MSVC/GNU Windows build, Android build/install, QR/PIN pairing), updated Architecture diagram, Repository layout table, Troubleshooting, and Contributing. Verified all local links, anchors, UI labels, and UTF-8 formatting.
 - Removed the square blue Windows tab fill. The installed console uses a blue selection underline and a light underline when keyboard focus moves to an inactive tab. Verified all three tabs with mouse and keyboard, plus strict Clippy, 33 tests, and the release build.
 - Installed the tray fix at `windows/target/release/wrenaudio.exe`. The app started hidden with `--minimized`, opened on a normal launch, and reopened on the same process after closing the console to the tray.
 - Tray actions and repeat launches now wake the Windows message loop directly. Left-click opens the console and right-click opens its menu. A native Quit menu event passed automated dispatch and hidden-window wake checks. All 33 Windows tests, strict Clippy, and the release build passed.
@@ -35,7 +36,7 @@
 - `design-system/wrenaudio/MASTER.md` — Windows console layout and color tokens.
 - `android/.../ui/HomeScreen.kt`, `design-system/wrenaudio/ANDROID.md` — display and spec for Home telemetry.
 - `assets/showcase/android-*.webp` — updated Android captures and wider clearance around the status bar.
-- `README.md` — gallery and descriptive links to the full-resolution images.
+- `README.md` — finalized GitHub documentation (screenshots, how it works, quality table, security, requirements, build/pairing quickstart, architecture, repository layout, troubleshooting, contributing).
 - `AGENTS.md` — standing permission for focused local commits.
 - `.gitignore` — exclude generated Java heap dumps from Git.
 - `android/.../ui/glass/LiquidGlassNavBar.kt` — tab touch feedback and rounded keyboard-focus outline.
