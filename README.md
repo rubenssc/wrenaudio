@@ -1,100 +1,177 @@
+<h1 align="center">
+  <img src="assets/brand/logo.svg" alt="WrenAudio: use your Android phone as a wireless microphone and speaker for Windows" width="540" />
+</h1>
+
 <p align="center">
-  <img src="assets/brand/logo.svg" alt="WrenAudio" width="540" />
+  <strong>Use your Android phone as a wireless microphone and speaker for your Windows PC.</strong><br />
+  Low latency over Wi-Fi, end-to-end encrypted, and asleep until an app actually needs audio.
 </p>
 
 <p align="center">
-  <strong>Use your Android phone as a low-latency, wake-on-demand wireless microphone and speaker for Windows.</strong>
+  <a href="https://github.com/rubenssc/wrenaudio/releases/latest"><img src="https://img.shields.io/github/v/release/rubenssc/wrenaudio?style=flat-square&color=22D3EE&label=release" alt="Latest release" /></a>
+  <a href="https://github.com/rubenssc/wrenaudio/releases"><img src="https://img.shields.io/github/downloads/rubenssc/wrenaudio/total?style=flat-square&color=22C55E" alt="Total downloads" /></a>
+  <a href="https://github.com/rubenssc/wrenaudio/actions/workflows/ci-windows.yml"><img src="https://img.shields.io/github/actions/workflow/status/rubenssc/wrenaudio/ci-windows.yml?branch=main&style=flat-square&logo=rust&label=Windows%20CI" alt="Windows CI status" /></a>
+  <a href="https://github.com/rubenssc/wrenaudio/actions/workflows/ci-android.yml"><img src="https://img.shields.io/github/actions/workflow/status/rubenssc/wrenaudio/ci-android.yml?branch=main&style=flat-square&logo=android&label=Android%20CI" alt="Android CI status" /></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-94A3B8?style=flat-square" alt="Dual licensed MIT or Apache-2.0" /></a>
+  <a href="https://github.com/rubenssc/wrenaudio/stargazers"><img src="https://img.shields.io/github/stars/rubenssc/wrenaudio?style=flat-square&color=FACC15" alt="GitHub stars" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/rubenssc/wrenaudio/actions/workflows/ci-windows.yml"><img src="https://img.shields.io/badge/Windows-Rust%20WASAPI-22D3EE?style=flat-square&logo=rust" alt="Windows Rust WASAPI" /></a>
-  <a href="https://github.com/rubenssc/wrenaudio/actions/workflows/ci-android.yml"><img src="https://img.shields.io/badge/Android-Kotlin%20%2B%20Oboe%20NDK-22C55E?style=flat-square&logo=android" alt="Android Kotlin and Oboe NDK" /></a>
-  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-94A3B8?style=flat-square" alt="Dual licensed MIT or Apache-2.0" /></a>
-</p>
-
-<p align="center">
-  <a href="#screenshots">Screenshots</a> ·
+  <a href="https://github.com/rubenssc/wrenaudio/releases/latest"><strong>Download</strong></a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#features">Features</a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="#audio-quality">Audio quality</a> ·
-  <a href="#security-and-privacy">Security</a> ·
-  <a href="#download">Download</a> ·
-  <a href="#getting-started">Getting started</a> ·
-  <a href="#architecture">Architecture</a>
+  <a href="#faq">FAQ</a> ·
+  <a href="#build-from-source">Build from source</a>
 </p>
-
-## Screenshots
-
-Android app screens captured during a local session.
 
 <p align="center">
-  <a href="assets/showcase/android-standby.webp"><img src="assets/showcase/android-standby.webp" width="376" alt="Ready on demand. The WrenAudio Home screen shows Studio PC connected in standby, with microphone and speaker controls below." /></a>
-  <a href="assets/showcase/android-pairing.webp"><img src="assets/showcase/android-pairing.webp" width="376" alt="Pair securely. The pairing screen offers Scan code and Enter code, with fields for the PC address, port, and six-digit PIN." /></a><br />
-  <a href="assets/showcase/android-computers.webp"><img src="assets/showcase/android-computers.webp" width="376" alt="Manage computers. The Computers tab shows Studio PC as connected and offers controls to manage the pairing." /></a>
-  <a href="assets/showcase/android-quality.webp"><img src="assets/showcase/android-quality.webp" width="376" alt="Set audio quality. The Settings screen shows Fast, Balanced, and Lossless audio quality, plus microphone boost and noise reduction." /></a>
+  <a href="assets/showcase/android-standby.webp"><img src="assets/showcase/android-standby.webp" width="200" alt="WrenAudio Home screen: Studio PC connected in standby, with microphone and speaker controls" /></a>
+  <a href="assets/showcase/android-pairing.webp"><img src="assets/showcase/android-pairing.webp" width="200" alt="Pairing screen with Scan code and Enter code options, PC address, port, and six-digit PIN" /></a>
+  <a href="assets/showcase/android-computers.webp"><img src="assets/showcase/android-computers.webp" width="200" alt="Computers tab showing Studio PC as connected, with pairing management controls" /></a>
+  <a href="assets/showcase/android-quality.webp"><img src="assets/showcase/android-quality.webp" width="200" alt="Settings screen with Fast, Balanced, and Lossless audio quality, microphone boost, and noise reduction" /></a>
 </p>
 
-## How it works
+WrenAudio is a free, open-source app pair for Android and Windows. Your phone shows up as a microphone in Discord, Zoom, Microsoft Teams, OBS, games, and browser calls, and it can also play your PC's sound through the phone speaker or headphones plugged into the phone. It runs over your local Wi-Fi with no account, no cloud relay, and no USB cable.
 
-### Idle standby on Android
+Between calls, WrenAudio keeps only a small encrypted control connection open and leaves the phone's microphone and audio engine off. When a Windows app starts recording or playing sound, the phone wakes its microphone or speaker; when the app stops, the phone goes back to standby within seconds.
 
-While idle, `StandbyService` holds one encrypted TCP control connection (~0% CPU, ~15 to 25 MB RAM) with zero WakeLocks, zero WifiLocks, and zero Oboe or Opus audio buffers allocated. Android's green microphone indicator stays off until Windows asks for audio.
+## Use cases
 
-### Automatic Windows wake-on-demand
+- A desktop PC with no microphone, or a laptop mic that sounds worse than your phone
+- Voice chat in Discord or in-game while gaming
+- Video calls in Zoom, Teams, Google Meet, or Skype
+- Streaming and recording in OBS Studio
+- Listening to PC audio on your phone, or on wired or Bluetooth headphones connected to it
+- Two-way calls with the phone acting as both mic and speaker, with hardware echo cancellation
 
-The Windows tray app watches WASAPI capture sessions (`IAudioSessionManager2`) and playback peaks (`IAudioMeterInformation`, above `-65 dBFS`). Opening Discord, Zoom, or OBS wakes the phone microphone automatically; closing it puts the phone back into standby after 2 s (4 s of silence for speaker playback). Either stream can also be switched between `Auto`, `On`, and `Mute` from the Overview page or system tray.
+## Features
 
-### Zero-touch audio routing
+| Feature | Details |
+| --- | --- |
+| Wake on demand | Windows watches for apps that open a capture stream or play non-silent audio, then starts the matching stream on the phone. Each direction can also be forced `On` or `Mute`. |
+| Near-zero idle cost | In standby the Android service holds one TCP connection with no WakeLock, no WifiLock, and no audio buffers. The green microphone indicator stays off. |
+| Low latency | 48 kHz audio in 5 ms or 10 ms frames over UDP, WASAPI `IAudioClient3` on Windows, and Oboe/AAudio on Android. |
+| Three quality modes | Fast (Opus LowDelay), Balanced (Opus with in-band FEC), or Lossless (raw 16-bit PCM). Changing the mode on one device updates the other. |
+| Clean voice | RNNoise noise suppression and an 80 Hz high-pass filter on Windows, plus optional mic boost and noise reduction on Android. |
+| Full duplex with AEC | When mic and speaker run together, Android switches to its voice-communication profile to engage hardware acoustic echo cancellation. |
+| Encrypted and paired | QR code or 6-digit PIN pairing, Ed25519 device identities, and ChaCha20-Poly1305 encryption on both control and audio traffic. |
+| Smart routing | Works with one free virtual audio cable. The speaker stream follows your Windows default playback device as it changes. |
+| Tray app | Rust system tray app with a console window, optional autostart, and status icons for each stream state. |
+| Open source | Dual licensed MIT or Apache-2.0. No ads, no account, and no analytics SDKs. |
 
-With a single virtual audio cable installed (such as the free VB-Audio Virtual Cable), WrenAudio assigns the stereo virtual cable to your microphone and automatically follows your Windows default playback device for the speaker, adapting when you plug in headphones or change monitors. With two virtual cables (such as VB-Cable A + B), microphone and speaker each get a dedicated virtual device.
+## Quick start
 
-### Audio pipeline and full-duplex AEC
+You need Windows 10 or 11 (x64), an Android 10+ phone, and both devices on the same Wi-Fi network.
 
-Android switches audio profiles to match active streams: stereo `Media` for speaker-only playback, `Mic` with optional boost and noise reduction, and `VoiceCommunication` to engage hardware Acoustic Echo Cancellation (AEC) when both directions run together. Both ends run 48 kHz audio over WASAPI (`IAudioClient3`) and Oboe/AAudio with bundled static `libopus` (In-Band FEC and mic DTX), RNNoise (`nnnoiseless`) plus an 80 Hz high-pass filter on Windows, adaptive jitter buffering, and PI clock-drift resampling.
+1. **Install a virtual audio cable on Windows.** Apps need an input device to select, so install the free [VB-Audio Virtual Cable](https://vb-audio.com/Cable/). Set the cable endpoints to 48,000 Hz in `mmsys.cpl`. [docs/WINDOWS_VIRTUAL_CABLE.md](docs/WINDOWS_VIRTUAL_CABLE.md) has the full walkthrough, including a two-cable setup.
+2. **Install WrenAudio on Windows.** Download `WrenAudio-Setup-<version>-x64.exe` from the [latest release](https://github.com/rubenssc/wrenaudio/releases/latest) and run it, or use the portable zip.
+3. **Install WrenAudio on Android.** Download `wrenaudio-<version>-android.apk` from the same release on your phone and open it. Android will ask you to allow installs from your browser or file manager.
+4. **Pair.** In the Windows console, click **Pair phone** to show a QR code and PIN. In the Android app, tap **+**, then scan the code, or choose **Enter code** and type the PC address, port `48120`, and PIN.
+5. **Pick the mic in your app.** In Discord, Zoom, OBS, or Windows Sound settings, choose `CABLE Output` (or `CABLE-A Output` with two cables) as the microphone. Start talking and the phone mic turns on.
 
-## Audio quality
-
-Windows and a connected Android phone share the same quality preset over the authenticated control channel. Changing the mode on either device updates the other.
-
-| Mode | Wire preset | Frame size | Encoding | Use case |
-| --- | --- | --- | --- | --- |
-| Fast | `Opus5ms` | 5 ms (48 kHz) | Opus LowDelay (64 kbps mono mic, 160 kbps stereo speaker) | Lowest latency on strong, stable Wi-Fi |
-| Balanced (default) | `Opus10ms` | 10 ms (48 kHz) | Opus VOIP/Audio with In-Band FEC and mic DTX (64 kbps mic, 128 kbps speaker) | Everyday calls and playback; recovers from brief packet loss |
-| Lossless | `RawPcm5ms` | 5 ms (48 kHz) | Uncompressed 16-bit PCM | Maximum fidelity on an uncongested LAN |
-
-## Security and privacy
-
-- Pairing binds long-term Ed25519 identity keys to a one-time QR code or 6-digit PIN over an ephemeral X25519 exchange and HMAC-SHA256 transcript proof. Unpaired devices are rejected before any control message is parsed.
-- Every connection runs a fresh ephemeral X25519 handshake and derives four independent ChaCha20-Poly1305 session keys via HKDF-SHA256 (two for TCP control, two for UDP audio), guarded by monotonic sequence nonces and a 64-packet sliding replay window.
-- Android opens microphone hardware only when a paired PC requests it, and keeps a one-tap Privacy Mute action available in the persistent standby notification.
-
-See [SECURITY.md](SECURITY.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md) for the threat model and wire specification.
-
-## Requirements
-
-- Windows 10 or 11 (x64), plus a virtual audio cable (such as VB-Audio Virtual Cable) for microphone or dedicated speaker routing.
-- Android 10 (API 29) or newer. Hardware Liquid Glass blur and refraction apply on Android 12+ and 13+.
-- Both devices on the same local Wi-Fi network or private VPN (such as Tailscale), with TCP `48120` and UDP `48121` reachable.
+> [!NOTE]
+> The Windows binaries are not code-signed yet, so Microsoft Defender SmartScreen may warn on first launch. Choose **More info** and then **Run anyway**. You can check every download against `SHA256SUMS.txt` in the release.
 
 ## Download
 
-Prebuilt binaries for Windows and Android are published on [GitHub Releases](https://github.com/rubenssc/wrenaudio/releases/latest):
+All builds are on [GitHub Releases](https://github.com/rubenssc/wrenaudio/releases/latest).
 
-- **Windows installer:** `WrenAudio-Setup-<version>-x64.exe` (per-user install, Start Menu shortcut, optional autostart, clean uninstall)
-- **Windows portable:** `wrenaudio-<version>-windows-x64-portable.zip` (standalone `wrenaudio.exe`)
-- **Android app:** `wrenaudio-<version>-android.apk` (signed release APK for Android 10+)
-- **Checksums:** `SHA256SUMS.txt`
+| File | Platform | Notes |
+| --- | --- | --- |
+| `WrenAudio-Setup-<version>-x64.exe` | Windows 10/11 x64 | Per-user installer with Start Menu shortcut, optional autostart, and clean uninstall |
+| `wrenaudio-<version>-windows-x64-portable.zip` | Windows 10/11 x64 | Standalone `wrenaudio.exe`, no install needed |
+| `wrenaudio-<version>-android.apk` | Android 10+ | Signed release APK |
+| `SHA256SUMS.txt` | | Checksums for all files |
 
-Windows binaries are currently unsigned, so Microsoft Defender SmartScreen may show a warning on first launch until signing reputation is established.
+## How it works
 
-## Getting started
+```text
+Windows apps (Discord / Zoom / Teams / OBS / browser)
+   │  ▲
+   ▼  │  Virtual mic (VB-Cable) and default playback or virtual speaker
+┌────────────────────────────────────────────────────────────────────┐
+│  WrenAudio for Windows (Rust tray + egui console)                  │
+│  WASAPI bridge · session activity and volume sync                  │
+│  Opus/PCM codec · RNNoise · adaptive jitter buffer · mDNS          │
+└───────────────┬────────────────────────────────┬───────────────────┘
+                │ Encrypted TCP control (48120)  │ Encrypted UDP audio (48121)
+                │ Always on, idle                │ Only while streaming
+┌───────────────▼────────────────────────────────▼───────────────────┐
+│  WrenAudio for Android (Kotlin Compose + C++20 Oboe/libopus NDK)   │
+│  Zero-WakeLock standby service · Media / Mic / Full-duplex AEC     │
+└────────────────────────────────────────────────────────────────────┘
+```
 
-### 1. Set up virtual audio on Windows
+### Standby on Android
 
-Install a virtual audio cable driver so Windows apps can select your phone as an audio device. A single free VB-Audio Virtual Cable works for microphone plus automatic default-output speaker routing; VB-Cable A + B gives both directions separate virtual devices. Set each virtual endpoint to 48,000 Hz in `mmsys.cpl` to avoid OS resampling. See [docs/WINDOWS_VIRTUAL_CABLE.md](docs/WINDOWS_VIRTUAL_CABLE.md) for step-by-step instructions.
+While idle, `StandbyService` holds one encrypted TCP control connection, using close to 0% CPU and about 15 to 25 MB of RAM. It allocates no WakeLocks, WifiLocks, or Oboe and Opus buffers, so the microphone is never open until Windows asks for audio.
 
-### 2. Build and run the Windows app
+### Wake on demand from Windows
 
-Requires Rust stable (`x86_64-pc-windows-msvc` with Visual Studio C++ Build Tools, or `x86_64-pc-windows-gnu` with MinGW-w64 and `CMAKE_GENERATOR="MinGW Makefiles"`) and CMake on `PATH` for bundled static `libopus`.
+The tray app watches WASAPI capture sessions (`IAudioSessionManager2`) and playback peaks (`IAudioMeterInformation`, above -65 dBFS). When Discord, Zoom, or OBS opens the virtual mic, the phone microphone starts. When the app releases it, the phone returns to standby after 2 seconds; speaker playback stops after 4 seconds of silence. Both timeouts are adjustable. Each stream can also be set to `Auto`, `On`, or `Mute` from the Overview page or the tray menu.
+
+### Routing
+
+With one virtual cable, WrenAudio uses the cable for the microphone and captures your Windows default playback device for the speaker, following it when you plug in headphones or switch outputs. With two cables (VB-Cable A + B), the microphone and speaker each get their own virtual device.
+
+### Audio pipeline
+
+Android picks an audio profile to match the active streams: stereo `Media` for speaker only, `Mic` with optional boost and noise reduction, and `VoiceCommunication` when both directions run so the hardware echo canceller engages. Both sides run 48 kHz audio through bundled static `libopus` with in-band FEC and mic DTX, an adaptive jitter buffer, and PI-controlled clock-drift resampling. Windows adds RNNoise (`nnnoiseless`) and an 80 Hz high-pass filter on the microphone path.
+
+### Quality modes
+
+The quality mode is shared over the control channel, so changing it on either device updates the other.
+
+| Mode | Wire preset | Frame | Encoding | Best for |
+| --- | --- | --- | --- | --- |
+| Fast | `Opus5ms` | 5 ms | Opus LowDelay, 64 kbps mono mic, 160 kbps stereo speaker | Lowest latency on strong, stable Wi-Fi |
+| Balanced (default) | `Opus10ms` | 10 ms | Opus VOIP/Audio with in-band FEC and mic DTX, 64 kbps mic, 128 kbps speaker | Everyday calls and playback; recovers from brief packet loss |
+| Lossless | `RawPcm5ms` | 5 ms | Uncompressed 16-bit PCM | Maximum fidelity on an uncongested LAN |
+
+## Security and privacy
+
+- Pairing binds long-term Ed25519 identity keys to a one-time QR code or 6-digit PIN, using an ephemeral X25519 exchange and an HMAC-SHA256 transcript proof. The PC rejects unpaired devices before parsing any control message.
+- Every connection runs a fresh X25519 handshake and derives four ChaCha20-Poly1305 session keys with HKDF-SHA256 (two for TCP control, two for UDP audio). Monotonic sequence nonces and a 64-packet sliding window block replays.
+- Android opens the microphone only when a paired PC asks for it. The standby notification has a one-tap Privacy Mute.
+- Audio stays on your network. There is no account, server, or cloud relay.
+
+[SECURITY.md](SECURITY.md) covers the threat model and how to report vulnerabilities. [docs/PROTOCOL.md](docs/PROTOCOL.md) is the wire specification.
+
+## FAQ
+
+**Do I need a virtual audio cable?**
+For the microphone, yes. Windows apps can only pick an existing input device, and the virtual cable provides one. The speaker direction works without a cable because WrenAudio captures your default playback device.
+
+**Does it work over USB or the internet?**
+WrenAudio connects over Wi-Fi on your local network. It also works over a private VPN such as Tailscale, as long as TCP `48120` and UDP `48121` are reachable. USB is not supported.
+
+**Will it drain my phone battery?**
+In standby the app keeps one idle TCP connection and holds no WakeLock or WifiLock, so the battery cost is close to that of any app with a background connection. Audio processing runs only while a stream is active.
+
+**Does it need root?**
+No. It is a normal Android app that uses standard microphone and foreground service permissions.
+
+**Is there a macOS, Linux, or iPhone version?**
+Not yet. WrenAudio currently supports Windows 10/11 and Android 10+.
+
+**How does it compare to WO Mic or AudioRelay?**
+WrenAudio is fully open source, encrypts all traffic, needs no account, and starts and stops streams automatically based on what Windows apps are doing. If you need USB, Bluetooth transport, or other platforms, those apps cover more ground today.
+
+## Troubleshooting
+
+- Settings and logs live at `%APPDATA%\WrenAudio\config.toml` and `%APPDATA%\WrenAudio\wrenaudio.log`.
+- If the phone can't find or reach your PC, allow TCP `48120` and UDP `48121` in Windows Firewall for private networks. If your router or VPN blocks mDNS discovery, enter the PC's IP address on the Android Computers tab.
+- Click **Test sound** on the Speaker card in the Windows Overview page to send a 1-second tone straight to the phone. If you hear it, the network path works and any problem is in Windows playback routing.
+- With the phone on USB debugging, read native audio and transport logs with `adb logcat -s WrenAudio:*`.
+
+Still stuck? [Open an issue](https://github.com/rubenssc/wrenaudio/issues/new/choose) and attach the Windows log.
+
+## Build from source
+
+### Windows
+
+Requires Rust stable and CMake on `PATH` (for bundled static `libopus`). Use either the `x86_64-pc-windows-msvc` toolchain with Visual Studio C++ Build Tools, or `x86_64-pc-windows-gnu` with MinGW-w64 and `CMAKE_GENERATOR="MinGW Makefiles"`.
 
 ```powershell
 cd windows
@@ -102,11 +179,11 @@ cargo test --workspace
 cargo build --release --bin wrenaudio
 ```
 
-Run `windows\target\release\wrenaudio.exe`, or pass `--minimized` to start in the system tray. Launching the executable again brings the running console window to the front.
+Run `windows\target\release\wrenaudio.exe`, or pass `--minimized` to start in the tray. Launching it again brings the running window to the front.
 
-### 3. Build and install the Android app
+### Android
 
-Requires JDK 17+ (CI uses JDK 21), Android SDK (API 35), Android NDK `27.2.12479018`, and CMake `3.22.1`.
+Requires JDK 17+ (CI uses JDK 21), Android SDK API 35, Android NDK `27.2.12479018`, and CMake `3.22.1`.
 
 ```powershell
 cd android
@@ -114,62 +191,25 @@ cd android
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-### 4. Pair and connect
-
-1. Open the Windows console and click **Pair phone** in the top bar to display a QR code and 6-digit PIN.
-2. In the Android app, tap **+** to open Pair, then scan the QR code or switch to **Enter code** and enter the PC IP address, port (`48120`), and PIN.
-3. Choose your virtual cable output (for example `CABLE Output` or `CABLE-A Output`) as the microphone in Discord, Zoom, or OBS.
-
-## Architecture
-
-```text
-Windows Apps (Discord / Zoom / OBS / Browser)
-   │  ▲
-   ▼  │  Virtual Mic (VB-Cable) & Default Playback or Virtual Speaker
-┌────────────────────────────────────────────────────────────────────┐
-│  WrenAudio Windows (Rust Tray + egui Console)                      │
-│  WASAPI Bridge · IAudioSessionManager2 Activity & Volume Sync      │
-│  Opus/PCM Codec · RNNoise · Adaptive Jitter · mDNS (_wrenaudio)    │
-└───────────────┬────────────────────────────────┬───────────────────┘
-                │ Encrypted TCP Control (48120)  │ Encrypted UDP Audio (48121)
-                │ Persistent idle connection     │ Active streams only
-┌───────────────▼────────────────────────────────▼───────────────────┐
-│  WrenAudio Android (Kotlin Compose + C++20 Oboe/libopus NDK)       │
-│  Zero-WakeLock StandbyService · Smart Media/Mic/Full-Duplex AEC    │
-└────────────────────────────────────────────────────────────────────┘
-```
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROTOCOL.md](docs/PROTOCOL.md), and [protocol/test_vectors.json](protocol/test_vectors.json) for implementation details and cross-language test vectors.
-
-## Repository layout
+### Project layout
 
 | Path | Contents |
 | --- | --- |
-| `windows/` | Rust workspace (`wrenaudio-protocol`, `wrenaudio-audio`, `wrenaudio-net`, `wrenaudio-app`) |
-| `android/` | Kotlin and Jetpack Compose app (`dev.wrenaudio.app`) with C++20 Oboe/`libopus` JNI engine |
-| `protocol/` | RFC-verified crypto and wire-framing test vectors (`test_vectors.json`) |
-| `docs/` | Architecture notes, wire protocol specification, virtual cable guide, and [release runbook](docs/RELEASING.md) |
-| `packaging/` | Windows Inno Setup 6 installer script (`packaging/windows/wrenaudio.iss`) |
+| `windows/` | Rust workspace: `wrenaudio-protocol`, `wrenaudio-audio`, `wrenaudio-net`, `wrenaudio-app` |
+| `android/` | Kotlin and Jetpack Compose app (`dev.wrenaudio.app`) with a C++20 Oboe/`libopus` JNI engine |
+| `protocol/` | RFC-verified crypto and framing test vectors shared by both platforms (`test_vectors.json`) |
+| `docs/` | [Architecture](docs/ARCHITECTURE.md), [wire protocol](docs/PROTOCOL.md), [virtual cable guide](docs/WINDOWS_VIRTUAL_CABLE.md), and [release runbook](docs/RELEASING.md) |
+| `packaging/` | Inno Setup 6 installer script (`packaging/windows/wrenaudio.iss`) |
 | `scripts/` | Local release packaging script (`scripts/build-release.ps1`) |
-| `design-system/` | UI design guides for Windows ([MASTER.md](design-system/wrenaudio/MASTER.md)) and Android ([ANDROID.md](design-system/wrenaudio/ANDROID.md)) |
-| `assets/` | Brand SVGs, Windows tray state icons, and README screenshots |
-
-## Troubleshooting
-
-- Windows settings and runtime logs are stored at `%APPDATA%\WrenAudio\config.toml` and `%APPDATA%\WrenAudio\wrenaudio.log`.
-- Click **Test sound** on the Windows Overview page (Speaker card) to play a 1-second test tone directly to the phone, isolating network playback from Windows loopback routing.
-- If the phone cannot connect or discover your PC, allow TCP `48120` and UDP `48121` in Windows Firewall on private networks. When mDNS is blocked on a router or VPN, set the PC IP address manually from the Computers tab on Android.
-- Over USB, inspect Android native audio and transport logs with `adb logcat -s WrenAudio:*`.
+| `design-system/` | UI guides for [Windows](design-system/wrenaudio/MASTER.md) and [Android](design-system/wrenaudio/ANDROID.md) |
+| `assets/` | Brand SVGs, tray state icons, and README screenshots |
 
 ## Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for build checks, protocol vector requirements, and UI guidelines, and [CHANGELOG.md](CHANGELOG.md) for project history.
+Bug reports, device test results, and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains the build checks, protocol vector rules, and UI guidelines. Release history is in [CHANGELOG.md](CHANGELOG.md).
+
+If WrenAudio is useful to you, a star on GitHub helps other people find it.
 
 ## License
 
-Dual-licensed under either of:
-
-- [MIT License](LICENSE-MIT)
-- [Apache License, Version 2.0](LICENSE-APACHE)
-
-at your option.
+Dual licensed under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
