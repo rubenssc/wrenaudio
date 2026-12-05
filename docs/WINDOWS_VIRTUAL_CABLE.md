@@ -17,10 +17,11 @@ Install **two** virtual audio cable pairs (for example, **VB-Cable A + B** from 
      - **Virtual Speaker Capture (Bridge reads from):** `CABLE-B Output (VB-Audio Cable B)`
    - In Windows Sound Settings, select **`CABLE-B Input`** as your **Speaker / Output Device**.
 
-## Option B: Single Free VB-Cable (Mic-Only or Speaker-Only)
+## Option B: Single Free VB-Cable (Microphone + Default-Output Speaker)
 
-If you have only the free single **VB-Audio Virtual Cable** installed:
-- Assign `CABLE Input` / `CABLE Output` to **either** the Microphone pair **or** the Speaker pair, and leave the other direction set to `Disabled`.
+If you have only the free single **VB-Audio Virtual Cable** installed, leave the WrenAudio device settings on **Automatic**:
+- The microphone uses the cable: WrenAudio writes to `CABLE Input`, and Windows apps select **`CABLE Output`** as their **Microphone**.
+- The speaker captures your Windows **default playback device** via loopback and follows it when you plug in headphones or switch outputs, so it never competes with the microphone for the cable.
 
 ## Recommended Windows Sound Settings (Lowest Latency)
 
