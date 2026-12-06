@@ -47,6 +47,53 @@ jobs:
       - name: Build release binary
         working-directory: windows
         run: cargo build --release --bin wrenaudio
+      - name: Validate SignPath configuration
+        if: vars.SIGNPATH_ENABLED == 'true'
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) {
+            Write-Output "::error::SIGNPATH_ENABLED is true, but secret SIGNPATH_API_TOKEN is missing."
+            exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID)) {
+            Write-Output "::error::SIGNPATH_ENABLED is true, but variable SIGNPATH_ORGANIZATION_ID is missing."
+            exit 1
+          }
+      - name: Upload unsigned Windows binary for SignPath
+        if: vars.SIGNPATH_ENABLED == 'true'
+        id: upload-unsigned-binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-binary
+          path: windows/target/release/wrenaudio.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Sign Windows binary via SignPath
+        if: vars.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'wrenaudio' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_BINARY_ARTIFACT_CONFIG || 'wrenaudio-binary' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned-binary.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-binary
+      - name: Verify signed Windows binary
+        if: vars.SIGNPATH_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Path "signed-binary" -Filter "wrenaudio.exe" -Recurse -File | Select-Object -First 1
+          if (-not $signed) { throw "SignPath output did not contain wrenaudio.exe." }
+          Copy-Item -Force $signed.FullName "windows\target\release\wrenaudio.exe"
+          $sig = Get-AuthenticodeSignature -FilePath "windows\target\release\wrenaudio.exe"
+          if ($sig.Status -ne 'Valid') {
+            throw "Signed wrenaudio.exe failed Authenticode verification: $($sig.Status) ($($sig.StatusMessage))"
+          }
       - name: Package Windows release
         shell: pwsh
         run: |
@@ -67,6 +114,40 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }
           if (-not (Test-Path -LiteralPath (Join-Path $output.FullName "WrenAudio-Setup-$env:VERSION-x64.exe") -PathType Leaf)) {
             throw "Inno Setup did not produce the expected installer."
+          }
+      - name: Upload unsigned Windows installer for SignPath
+        if: vars.SIGNPATH_ENABLED == 'true'
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-installer
+          path: dist/v${{ env.VERSION }}/WrenAudio-Setup-${{ env.VERSION }}-x64.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Sign Windows installer via SignPath
+        if: vars.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'wrenaudio' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_CONFIG || 'wrenaudio-installer' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-installer
+      - name: Verify signed Windows installer
+        if: vars.SIGNPATH_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $installerName = "WrenAudio-Setup-$env:VERSION-x64.exe"
+          $signed = Get-ChildItem -Path "signed-installer" -Filter $installerName -Recurse -File | Select-Object -First 1
+          if (-not $signed) { throw "SignPath output did not contain $installerName." }
+          $target = "dist\v$env:VERSION\$installerName"
+          Copy-Item -Force $signed.FullName $target
+          $sig = Get-AuthenticodeSignature -FilePath $target
+          if ($sig.Status -ne 'Valid') {
+            throw "Signed $installerName failed Authenticode verification: $($sig.Status) ($($sig.StatusMessage))"
           }
       - uses: actions/upload-artifact@v4
         with:
@@ -140,6 +221,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: "*-release"
           path: release-assets/
           merge-multiple: true
       - name: Generate SHA-256 checksums

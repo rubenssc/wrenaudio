@@ -136,7 +136,7 @@ The quality mode is shared over the control channel, so changing it on either de
 - Android opens the microphone only when a paired PC asks for it. The standby notification has a one-tap Privacy Mute.
 - Audio stays on your network. There is no account, server, or cloud relay.
 
-[SECURITY.md](SECURITY.md) covers the threat model and how to report vulnerabilities. [docs/PROTOCOL.md](docs/PROTOCOL.md) is the wire specification.
+[SECURITY.md](SECURITY.md) covers the threat model and how to report vulnerabilities. [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md) documents our Windows release code signing policy (applying for free open-source signing via SignPath Foundation). [docs/PROTOCOL.md](docs/PROTOCOL.md) is the wire specification.
 
 ## FAQ
 
