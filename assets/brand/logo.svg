@@ -1,31 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160" role="img" aria-label="WrenAudio Logo">
-  <defs>
-    <radialGradient id="bg" cx="35%" cy="28%" r="78%">
-      <stop offset="0%" stop-color="#13203A"/>
-      <stop offset="100%" stop-color="#090D16"/>
-    </radialGradient>
-    <linearGradient id="wave" x1="18%" y1="82%" x2="86%" y2="18%">
-      <stop offset="0%" stop-color="#22D3EE"/>
-      <stop offset="60%" stop-color="#14B8A6"/>
-      <stop offset="100%" stop-color="#22C55E"/>
-    </linearGradient>
-  </defs>
+  <rect width="640" height="160" rx="24" fill="#101216"/>
+  <rect x="1" y="1" width="638" height="158" rx="23" fill="none" stroke="#242933" stroke-width="2"/>
 
-  <rect width="640" height="160" rx="24" fill="#090D16"/>
-  <rect x="2" y="2" width="636" height="156" rx="22" fill="none" stroke="#263248" stroke-width="2"/>
-
-  <!-- Icon mark -->
-  <g transform="translate(28, 22) scale(0.226)">
-    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)" stroke="#263248" stroke-width="8"/>
-    <path d="M132 342 C164 252, 232 184, 336 154" fill="none" stroke="url(#wave)" stroke-width="28" stroke-linecap="round"/>
-    <path d="M180 364 C208 296, 260 244, 352 218" fill="none" stroke="url(#wave)" stroke-width="24" stroke-linecap="round" opacity="0.88"/>
-    <path d="M234 378 C258 332, 298 296, 368 278" fill="none" stroke="url(#wave)" stroke-width="20" stroke-linecap="round" opacity="0.72"/>
-    <path d="M336 154 L388 142 L352 184" fill="none" stroke="#22D3EE" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="152" cy="346" r="22" fill="#090D16" stroke="#22D3EE" stroke-width="12"/>
-    <circle cx="152" cy="346" r="7" fill="#F8FAFC"/>
+  <!-- Monoline Wren icon mark -->
+  <g transform="translate(28, 22) scale(0.2265625)">
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="#161920" stroke="#242933" stroke-width="8"/>
+    <path d="M 132 202 L 154 272 C 166 318, 210 344, 258 340 C 314 336, 352 292, 352 238 C 352 198, 324 174, 290 174 C 254 174, 234 200, 220 226 C 212 241, 202 248, 188 248" fill="none" stroke="#F4F4F5" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 352 220 L 386 216" fill="none" stroke="#F4F4F5" stroke-width="28" stroke-linecap="round"/>
+    <circle cx="294" cy="226" r="17" fill="#3EE0A1"/>
   </g>
 
   <!-- Wordmark -->
-  <text x="168" y="84" fill="#F8FAFC" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="46" font-weight="700" letter-spacing="-1.2">Wren<tspan fill="#22D3EE">Audio</tspan></text>
-  <text x="170" y="116" fill="#94A3B8" font-family="JetBrains Mono, Consolas, monospace" font-size="14" letter-spacing="1.2">LOW-LATENCY WIRELESS MIC &amp; SPEAKER BRIDGE</text>
+  <text x="168" y="84" fill="#F4F4F5" font-family="Inter, Segoe UI, system-ui, -apple-system, sans-serif" font-size="46" font-weight="700" letter-spacing="-1.2">Wren<tspan fill="#3EE0A1">Audio</tspan></text>
+  <text x="170" y="116" fill="#9A9AA3" font-family="JetBrains Mono, Consolas, ui-monospace, monospace" font-size="13.5" letter-spacing="1.1">LOW-LATENCY WIRELESS MIC &amp; SPEAKER BRIDGE</text>
 </svg>

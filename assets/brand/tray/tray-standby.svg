@@ -1,6 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <rect x="2" y="2" width="28" height="28" rx="7" fill="#090D16" stroke="#263248" stroke-width="1.5"/>
-  <path d="M8 21 C10 15.5, 14.5 11.5, 21 9.5" fill="none" stroke="#22D3EE" stroke-width="2.6" stroke-linecap="round"/>
-  <path d="M12.5 22.5 C14.5 18.5, 18 15.5, 23 14" fill="none" stroke="#22D3EE" stroke-width="2.2" stroke-linecap="round" opacity="0.8"/>
-  <circle cx="24" cy="24" r="4" fill="#22D3EE" stroke="#090D16" stroke-width="1.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="WrenAudio Tray Standby">
+  <rect x="2" y="2" width="28" height="28" rx="7" fill="#101216" stroke="#242933" stroke-width="1.5"/>
+  <g transform="translate(0, 0) scale(0.0625)">
+    <path d="M 132 202 L 154 272 C 166 318, 210 344, 258 340 C 314 336, 352 292, 352 238 C 352 198, 324 174, 290 174 C 254 174, 234 200, 220 226 C 212 241, 202 248, 188 248" fill="none" stroke="#F4F4F5" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 352 220 L 386 216" fill="none" stroke="#F4F4F5" stroke-width="34" stroke-linecap="round"/>
+    <circle cx="294" cy="226" r="20" fill="#89C4FF"/>
+  </g>
 </svg>

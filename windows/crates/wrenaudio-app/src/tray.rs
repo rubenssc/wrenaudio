@@ -65,10 +65,32 @@ impl TrayState {
 }
 
 pub fn app_icon() -> egui::IconData {
+    const SIZE: u32 = 64;
+    let wren = Wren::new(|p| p);
     egui::IconData {
-        rgba: raster(TrayState::Standby),
-        width: 32,
-        height: 32,
+        rgba: supersample(SIZE, |x, y| {
+            let p = (x * (512.0 / SIZE as f32), y * (512.0 / SIZE as f32));
+            // Signed distance to the rounded rectangle, whose border is centered on its edge.
+            let dx = (p.0 - 256.0).abs() - 128.0;
+            let dy = (p.1 - 256.0).abs() - 128.0;
+            let distance = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - 112.0;
+            if distance > 3.0 {
+                None
+            } else if distance >= -3.0 {
+                Some(Color32::from_rgb(0x24, 0x29, 0x33))
+            } else {
+                wren.pixel(
+                    p,
+                    14.0,
+                    17.0,
+                    WREN_STROKE,
+                    Color32::from_rgb(0x3E, 0xE0, 0xA1),
+                )
+                .or(Some(Color32::from_rgb(0x10, 0x12, 0x16)))
+            }
+        }),
+        width: SIZE,
+        height: SIZE,
     }
 }
 
@@ -225,15 +247,104 @@ fn add_modes(
     Ok(items)
 }
 
+type Point = (f32, f32);
+
+const WREN_STROKE: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF5);
+
+struct Wren {
+    contour: Vec<Point>,
+    beak: [Point; 2],
+    dot: Point,
+}
+
+impl Wren {
+    fn new(transform: impl Fn(Point) -> Point) -> Self {
+        const STEPS: usize = 16;
+        let cubics = [
+            [(166.0, 318.0), (210.0, 344.0), (258.0, 340.0)],
+            [(314.0, 336.0), (352.0, 292.0), (352.0, 238.0)],
+            [(352.0, 198.0), (324.0, 174.0), (290.0, 174.0)],
+            [(254.0, 174.0), (234.0, 200.0), (220.0, 226.0)],
+            [(212.0, 241.0), (202.0, 248.0), (188.0, 248.0)],
+        ];
+        let mut contour = Vec::with_capacity(2 + cubics.len() * STEPS);
+        let mut start = (154.0, 272.0);
+        contour.extend([transform((132.0, 202.0)), transform(start)]);
+        for [a, b, end] in cubics {
+            for step in 1..=STEPS {
+                let t = step as f32 / STEPS as f32;
+                let u = 1.0 - t;
+                let weights = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                let [w0, w1, w2, w3] = weights;
+                contour.push(transform((
+                    w0 * start.0 + w1 * a.0 + w2 * b.0 + w3 * end.0,
+                    w0 * start.1 + w1 * a.1 + w2 * b.1 + w3 * end.1,
+                )));
+            }
+            start = end;
+        }
+        Self {
+            contour,
+            beak: [transform((352.0, 220.0)), transform((386.0, 216.0))],
+            dot: transform((294.0, 226.0)),
+        }
+    }
+
+    fn pixel(
+        &self,
+        p: Point,
+        half_width: f32,
+        dot_radius: f32,
+        stroke: Color32,
+        accent: Color32,
+    ) -> Option<Color32> {
+        if (p.0 - self.dot.0).powi(2) + (p.1 - self.dot.1).powi(2) <= dot_radius.powi(2) {
+            return Some(accent);
+        }
+        let within_stroke = |a, b| segment_distance_squared(p, a, b) <= half_width.powi(2);
+        (within_stroke(self.beak[0], self.beak[1])
+            || self
+                .contour
+                .windows(2)
+                .any(|segment| within_stroke(segment[0], segment[1])))
+        .then_some(stroke)
+    }
+}
+
+fn segment_distance_squared(p: Point, a: Point, b: Point) -> f32 {
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let x = p.0 - a.0;
+    let y = p.1 - a.1;
+    // Clamping the projection to the segment gives round caps and joins.
+    let t = ((x * dx + y * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (x - t * dx).powi(2) + (y - t * dy).powi(2)
+}
+
 fn raster(state: TrayState) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(32 * 32 * 4);
-    for y in 0..32 {
-        for x in 0..32 {
+    let wren = Wren::new(|(x, y)| {
+        let scale = 32.0 / 350.0;
+        ((x - 256.0) * scale + 13.8, (y - 256.0) * scale + 13.4)
+    });
+    let (accent, background) = state.colors();
+    let stroke = match state {
+        TrayState::Offline | TrayState::Muted => theme::SECONDARY,
+        _ => WREN_STROKE,
+    };
+    supersample(32, |x, y| {
+        badge_pixel(state, x, y, accent, background)
+            .or_else(|| wren.pixel((x, y), 1.45, 1.7, stroke, accent))
+    })
+}
+
+fn supersample(size: u32, pixel: impl Fn(f32, f32) -> Option<Color32>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(size as usize * size as usize * 4);
+    for y in 0..size {
+        for x in 0..size {
             let (mut r, mut g, mut b, mut hits) = (0_u16, 0_u16, 0_u16, 0_u16);
             for a in 0..4 {
                 for d in 0..4 {
                     if let Some(color) = pixel(
-                        state,
                         x as f32 + (a as f32 + 0.5) / 4.0,
                         y as f32 + (d as f32 + 0.5) / 4.0,
                     ) {
@@ -259,11 +370,16 @@ fn raster(state: TrayState) -> Vec<u8> {
     bytes
 }
 
-fn pixel(state: TrayState, x: f32, y: f32) -> Option<Color32> {
+fn badge_pixel(
+    state: TrayState,
+    x: f32,
+    y: f32,
+    accent: Color32,
+    background: Color32,
+) -> Option<Color32> {
     let ellipse = |cx: f32, cy: f32, rx: f32, ry: f32| {
         ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.0
     };
-    let (accent, background) = state.colors();
     if ellipse(24.9, 24.8, 7.0, 7.0) {
         let dx = x - 24.9;
         let dy = y - 24.8;
@@ -288,24 +404,7 @@ fn pixel(state: TrayState, x: f32, y: f32) -> Option<Color32> {
             theme::CANVAS
         });
     }
-    if ellipse(20.3, 10.3, 0.95, 0.95) {
-        return Some(theme::CANVAS);
-    }
-    let beak = (23.0..=30.0).contains(&x) && (y - 11.3).abs() <= (30.0 - x) * 0.32;
-    let head = ellipse(19.9, 11.5, 5.7, 5.7);
-    let wing = ellipse(13.5, 17.3, 6.5, 3.7);
-    let body = ellipse(13.8, 18.3, 10.0, 6.9);
-    let tail = (1.1..=10.0).contains(&x) && y >= 8.3 + x * 0.6 && y <= 8.5 + x;
-    let leg = (24.0..=27.5).contains(&y) && ((x - 10.0).abs() < 0.65 || (x - 14.0).abs() < 0.65);
-    if beak || leg {
-        Some(accent)
-    } else if wing {
-        Some(theme::SECONDARY)
-    } else if head || body || tail {
-        Some(theme::PRIMARY)
-    } else {
-        None
-    }
+    None
 }
 
 #[cfg(test)]
@@ -374,6 +473,18 @@ mod tests {
         assert!(matches!(actions.try_recv(), Ok(TrayAction::Quit)));
         assert!(posted_redraw.as_bool());
         assert!(!visible.as_bool());
+    }
+
+    #[test]
+    fn app_icon_has_transparent_corners() {
+        let icon = app_icon();
+        assert_eq!((icon.width, icon.height), (64, 64));
+        assert_eq!(icon.rgba.len(), 16384);
+        let (pixels, _) = icon.rgba.as_chunks::<4>();
+        for corner in [0, 63, 63 * 64, 64 * 64 - 1] {
+            assert_eq!(pixels[corner][3], 0);
+        }
+        assert!(pixels.iter().any(|p| p[3] == 255));
     }
 
     #[test]
