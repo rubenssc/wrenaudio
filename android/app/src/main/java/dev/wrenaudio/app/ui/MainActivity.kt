@@ -25,10 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -55,6 +52,7 @@ import dev.wrenaudio.app.ui.glass.LiquidGlassTab
 import dev.wrenaudio.app.ui.glass.recordLiquidGlassBackdrop
 import dev.wrenaudio.app.ui.glass.rememberLiquidGlassBackdropState
 import dev.wrenaudio.app.ui.theme.WrenAudioTheme
+import dev.wrenaudio.app.ui.theme.WrenIcons
 import dev.wrenaudio.app.ui.theme.WrenTheme
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -116,7 +114,7 @@ class MainActivity : ComponentActivity() {
         val tabs = remember {
             listOf(
                 LiquidGlassTab("Home", Icons.Rounded.Home),
-                LiquidGlassTab("Computers", Icons.Rounded.Computer),
+                LiquidGlassTab("Computers", WrenIcons.Computer),
                 LiquidGlassTab("Settings", Icons.Rounded.Settings),
             )
         }
@@ -189,8 +187,8 @@ class MainActivity : ComponentActivity() {
                     pageBackground = colors.background,
                     actionIcon = when {
                         !active -> Icons.Rounded.Add
-                        privacyMuted -> Icons.Rounded.MicOff
-                        else -> Icons.Rounded.Mic
+                        privacyMuted -> WrenIcons.MicOff
+                        else -> WrenIcons.Mic
                     },
                     actionContentDescription = when {
                         !active -> "Pair a computer"

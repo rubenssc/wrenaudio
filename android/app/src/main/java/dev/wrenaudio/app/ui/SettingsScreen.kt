@@ -9,15 +9,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -38,6 +31,7 @@ import dev.wrenaudio.app.ui.components.ScreenColumn
 import dev.wrenaudio.app.ui.components.SectionLabel
 import dev.wrenaudio.app.ui.components.StatusPill
 import dev.wrenaudio.app.ui.components.TextAction
+import dev.wrenaudio.app.ui.theme.WrenIcons
 import dev.wrenaudio.app.ui.theme.WrenTheme
 import java.util.Locale
 
@@ -45,9 +39,9 @@ private val MicGainRange = -12f..24f
 private data class QualityMode(val codec: CodecPreset, val label: String, val description: String, val icon: ImageVector)
 
 private val AudioQualityModes = listOf(
-    QualityMode(CodecPreset.Opus5ms, "Fast", "Lowest delay. Best on strong, stable Wi-Fi.", Icons.Rounded.Speed),
-    QualityMode(CodecPreset.Opus10ms, "Balanced", "Recommended. Clear sound that copes with weaker Wi-Fi.", Icons.Rounded.Tune),
-    QualityMode(CodecPreset.RawPcm5ms, "Lossless", "Uncompressed. Uses the most bandwidth.", Icons.Rounded.GraphicEq),
+    QualityMode(CodecPreset.Opus5ms, "Fast", "Lowest delay. Best on strong, stable Wi-Fi.", WrenIcons.Speed),
+    QualityMode(CodecPreset.Opus10ms, "Balanced", "Recommended. Clear sound that copes with weaker Wi-Fi.", WrenIcons.Tune),
+    QualityMode(CodecPreset.RawPcm5ms, "Lossless", "Uncompressed. Uses the most bandwidth.", WrenIcons.GraphicEq),
 )
 
 @Composable
@@ -92,7 +86,7 @@ fun SettingsScreen(
         }
         SettingsSection("Microphone") {
             val gain = preferences.micGainDb.takeIf { it.isFinite() }?.coerceIn(MicGainRange) ?: 0f
-            ListRow(Icons.Rounded.Mic, "Boost", trailing = {
+            ListRow(WrenIcons.Mic, "Boost", trailing = {
                 Text(String.format(Locale.ROOT, "%+.1f dB", gain), style = WrenTheme.type.telemetry,
                     color = colors.textSecondary)
             })
@@ -111,17 +105,17 @@ fun SettingsScreen(
                 ),
             )
             InsetDivider()
-            SettingToggle(Icons.Rounded.GraphicEq, "Noise reduction", "Reduces background noise and echo.",
+            SettingToggle(WrenIcons.GraphicEq, "Noise reduction", "Reduces background noise and echo.",
                 preferences.noiseSuppression) { enabled -> onChange { it.copy(noiseSuppression = enabled) } }
         }
         SettingsSection("General") {
-            SettingToggle(Icons.AutoMirrored.Rounded.VolumeUp, "Match PC volume", "Phone volume follows your PC.",
+            SettingToggle(WrenIcons.VolumeUp, "Match PC volume", "Phone volume follows your PC.",
                 preferences.syncVolume) { enabled -> onChange { it.copy(syncVolume = enabled) } }
             InsetDivider()
-            SettingToggle(Icons.Rounded.RestartAlt, "Start automatically", "Turn on after the phone restarts.",
+            SettingToggle(WrenIcons.RestartAlt, "Start automatically", "Turn on after the phone restarts.",
                 preferences.autoStartOnBoot) { enabled -> onChange { it.copy(autoStartOnBoot = enabled) } }
             InsetDivider()
-            ListRow(Icons.Rounded.BatteryAlert, "Background activity", trailing = {
+            ListRow(WrenIcons.BatteryAlert, "Background activity", trailing = {
                 if (batteryExempt) StatusPill("Allowed", IconTone.Live)
                 else TextAction("Allow", onBatteryOptimization)
             })

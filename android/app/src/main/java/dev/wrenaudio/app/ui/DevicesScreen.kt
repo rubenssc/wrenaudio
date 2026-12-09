@@ -8,11 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Computer
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -39,6 +35,7 @@ import dev.wrenaudio.app.ui.components.RoundIconAction
 import dev.wrenaudio.app.ui.components.ScreenColumn
 import dev.wrenaudio.app.ui.components.StatusPill
 import dev.wrenaudio.app.ui.components.TextAction
+import dev.wrenaudio.app.ui.theme.WrenIcons
 import dev.wrenaudio.app.ui.theme.WrenTheme
 
 sealed interface DeviceDialog {
@@ -70,7 +67,7 @@ fun DevicesScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                IconWell(Icons.Rounded.Computer, size = 88.dp)
+                IconWell(WrenIcons.Computer, size = 88.dp)
                 Text("No computers yet", style = WrenTheme.type.title, color = colors.textPrimary,
                     textAlign = TextAlign.Center)
                 Text("Open WrenAudio on your Windows PC and scan the code it shows.",
@@ -86,13 +83,13 @@ fun DevicesScreen(
                         val host = pc.manualHost ?: pc.lastIp
                         val address = if (':' in host && !host.startsWith("[")) "[$host]:${pc.port}" else "$host:${pc.port}"
                         ListRow(
-                            Icons.Rounded.Computer, pc.name, address,
+                            WrenIcons.Computer, pc.name, address,
                             tone = if (connected) IconTone.Live else IconTone.Neutral,
                             supporting = if (connected) {
                                 { StatusPill("Connected", IconTone.Live) }
                             } else null,
                             trailing = {
-                                RoundIconAction(Icons.Rounded.MoreHoriz, "Options for ${pc.name}",
+                                RoundIconAction(WrenIcons.MoreHoriz, "Options for ${pc.name}",
                                     onClick = { menuPcId = pc.id })
                             },
                         )
@@ -115,7 +112,7 @@ fun DevicesScreen(
             tonalElevation = 0.dp,
         ) {
             if (targetIndex > 0) {
-                ListRow(Icons.Rounded.ArrowUpward, "Move up", "Tried first when several PCs are available",
+                ListRow(WrenIcons.ArrowUpward, "Move up", "Tried first when several PCs are available",
                     onClick = {
                         menuPcId = null
                         onMoveUp(target.id)
@@ -127,7 +124,7 @@ fun DevicesScreen(
                 onDialog(DeviceDialog.Edit(target.id, target.manualHost.orEmpty()))
             })
             InsetDivider()
-            ListRow(Icons.Rounded.DeleteOutline, "Forget this computer", tone = IconTone.Danger,
+            ListRow(WrenIcons.DeleteOutline, "Forget this computer", tone = IconTone.Danger,
                 titleColor = colors.danger, onClick = {
                     menuPcId = null
                     onDialog(DeviceDialog.Unpair(target.id))

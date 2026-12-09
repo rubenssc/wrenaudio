@@ -20,13 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.BatteryAlert
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +51,7 @@ import dev.wrenaudio.app.ui.components.SecondaryButton
 import dev.wrenaudio.app.ui.components.SectionLabel
 import dev.wrenaudio.app.ui.components.StateMotionMillis
 import dev.wrenaudio.app.ui.components.TextAction
+import dev.wrenaudio.app.ui.theme.WrenIcons
 import dev.wrenaudio.app.ui.theme.WrenTheme
 
 @Composable
@@ -126,7 +121,7 @@ fun HomeScreen(
                 SectionLabel("Finish setup")
                 GroupCard {
                     if (!state.micGranted) {
-                        SetupRow(Icons.Rounded.Mic, "Microphone access",
+                        SetupRow(WrenIcons.Mic, "Microphone access",
                             "Needed to send your voice to the PC.", onMicPermission)
                     }
                     if (!state.notificationsGranted) {
@@ -136,7 +131,7 @@ fun HomeScreen(
                     }
                     if (!state.batteryExempt) {
                         if (!state.micGranted || !state.notificationsGranted) InsetDivider()
-                        SetupRow(Icons.Rounded.BatteryAlert, "Background activity",
+                        SetupRow(WrenIcons.BatteryAlert, "Background activity",
                             "Keeps WrenAudio ready while the screen is off.", onBatteryOptimization)
                     }
                 }
@@ -146,11 +141,11 @@ fun HomeScreen(
             Column {
                 SectionLabel("Audio")
                 GroupCard {
-                    AudioRow("Microphone", "Phone to PC", Icons.Rounded.Mic, Icons.Rounded.MicOff,
+                    AudioRow("Microphone", "Phone to PC", WrenIcons.Mic, WrenIcons.MicOff,
                         micLive, session.privacyMuted, session.micLevel, onPrivacy)
                     InsetDivider()
-                    AudioRow("Speaker", "PC to phone", Icons.AutoMirrored.Rounded.VolumeUp,
-                        Icons.AutoMirrored.Rounded.VolumeOff, speakerLive, session.speakerMuted,
+                    AudioRow("Speaker", "PC to phone", WrenIcons.VolumeUp,
+                        WrenIcons.VolumeOff, speakerLive, session.speakerMuted,
                         session.speakerLevel, onMuteSpeaker)
                 }
             }
@@ -233,7 +228,7 @@ private fun SignalOrb(phase: ConnectionPhase, level: Float, onClick: () -> Unit)
             }
         }
         Box(Modifier.size(88.dp).background(disc, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.PowerSettingsNew, null, Modifier.size(36.dp), tint = ink)
+            Icon(WrenIcons.PowerSettingsNew, null, Modifier.size(36.dp), tint = ink)
         }
     }
 }

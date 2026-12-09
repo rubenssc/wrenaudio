@@ -13,3 +13,8 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/rubenssc/wrenaudio"
 authors = ["Ruben Chaudhary <146335867+rubenssc@users.noreply.github.com>"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

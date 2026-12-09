@@ -1,5 +1,6 @@
 #include "audio_engine.h"
 #include <jni.h>
+#include <new>
 
 namespace {
 AudioEngine* engine(jlong handle) { return reinterpret_cast<AudioEngine*>(handle); }
@@ -9,11 +10,7 @@ AudioEngine* engine(jlong handle) { return reinterpret_cast<AudioEngine*>(handle
 extern "C" {
 
 JNIEXPORT jlong JNICALL JNI_AUDIO(nativeCreate)(JNIEnv*, jobject) {
-    try {
-        return reinterpret_cast<jlong>(new AudioEngine());
-    } catch (...) {
-        return 0;
-    }
+    return reinterpret_cast<jlong>(new (std::nothrow) AudioEngine());
 }
 JNIEXPORT void JNICALL JNI_AUDIO(nativeDestroy)(JNIEnv*, jobject, jlong h) {
     delete engine(h);

@@ -31,7 +31,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,13 +62,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
-import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import dev.wrenaudio.app.ui.components.IconWell
 import dev.wrenaudio.app.ui.components.PrimaryButton
 import dev.wrenaudio.app.ui.components.QuietField
@@ -77,6 +74,7 @@ import dev.wrenaudio.app.ui.components.RoundIconAction
 import dev.wrenaudio.app.ui.components.SecondaryButton
 import dev.wrenaudio.app.ui.components.SectionGap
 import dev.wrenaudio.app.ui.components.SegmentedControl
+import dev.wrenaudio.app.ui.theme.WrenIcons
 import dev.wrenaudio.app.ui.theme.WrenTheme
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -192,7 +190,7 @@ private fun ScanPane(
             Text("Point your camera at the QR code.", style = WrenTheme.type.caption, color = colors.textSecondary,
                 textAlign = TextAlign.Center)
         } else {
-            IconWell(Icons.Rounded.PhotoCamera)
+            IconWell(WrenIcons.PhotoCamera)
             Text("Camera access is needed to scan.", style = WrenTheme.type.body, color = colors.textSecondary,
                 textAlign = TextAlign.Center)
             PrimaryButton("Allow camera", onCameraPermission, Modifier.fillMaxWidth())
@@ -288,9 +286,7 @@ private fun androidx.compose.runtime.DisposableEffectScope.bindScanner(
     val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
     val future = ProcessCameraProvider.getInstance(context)
     var provider: ProcessCameraProvider? = null
-    val reader = MultiFormatReader().apply {
-        setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
-    }
+    val reader = QRCodeReader()
     analysis.setAnalyzer(executor) { image ->
         try {
             if (!disposed.get() && !emitted.get()) {
@@ -322,7 +318,7 @@ private fun androidx.compose.runtime.DisposableEffectScope.bindScanner(
     }
 }
 
-private fun decodeQr(image: ImageProxy, reader: MultiFormatReader): String? {
+private fun decodeQr(image: ImageProxy, reader: QRCodeReader): String? {
     try {
         val plane = image.planes.firstOrNull() ?: return null
         val width = image.width
@@ -344,7 +340,7 @@ private fun decodeQr(image: ImageProxy, reader: MultiFormatReader): String? {
             }
         }
         val source = PlanarYUVLuminanceSource(luma, width, height, 0, 0, width, height, false)
-        val text = reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
+        val text = reader.decode(BinaryBitmap(HybridBinarizer(source))).text
         val uri = Uri.parse(text)
         return text.takeIf { uri.scheme.equals("wrenaudio", true) && uri.host.equals("pair", true) }
     } catch (_: ReaderException) {
