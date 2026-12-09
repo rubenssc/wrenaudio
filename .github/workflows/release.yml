@@ -66,6 +66,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows -> target
+          key: msvc-crt-static-v2
       - name: Check formatting
         working-directory: windows
         run: cargo fmt --all -- --check
