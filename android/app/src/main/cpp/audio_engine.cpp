@@ -165,8 +165,8 @@ bool AudioEngine::openStream(bool input, AudioProfile p) {
     builder.setErrorCallback(recovery_);
     const bool call = p == AudioProfile::FullDuplexAec;
     if (input) {
-        builder.setInputPreset(call || suppression_ ? oboe::InputPreset::VoiceCommunication
-                                                     : oboe::InputPreset::Unprocessed);
+        builder.setInputPreset(call && suppression_ ? oboe::InputPreset::VoiceCommunication
+                                                    : oboe::InputPreset::Generic);
     } else {
         builder.setUsage(call ? oboe::Usage::VoiceCommunication : oboe::Usage::Media);
         builder.setContentType(call ? oboe::ContentType::Speech : oboe::ContentType::Music);
