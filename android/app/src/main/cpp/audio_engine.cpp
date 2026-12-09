@@ -280,19 +280,26 @@ void AudioEngine::recover() {
 }
 
 oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream* stream, void* data, int32_t frames) {
-    auto* pcm = static_cast<int16_t*>(data);
     int peak = 0;
     if (stream->getDirection() == oboe::Direction::Input) {
+        const auto* in = static_cast<const int16_t*>(data);
         const float gain = gain_.load(std::memory_order_relaxed);
-        for (int i = 0; i < frames; ++i) {
-            const float x = pcm[i] * gain;
-            const float a = std::abs(x);
-            const float y = a <= 24576.f ? a :
-                24576.f + 8191.f * (a - 24576.f) / (8191.f + a - 24576.f);
-            pcm[i] = static_cast<int16_t>(std::copysign(y, x));
-            peak = std::max(peak, std::abs(int(pcm[i])));
+        int16_t scratch[512];
+        int offset = 0;
+        while (offset < frames) {
+            const int chunk = std::min(frames - offset, 512);
+            for (int i = 0; i < chunk; ++i) {
+                const float x = in[offset + i] * gain;
+                const float a = std::abs(x);
+                const float y = a <= 24576.f ? a :
+                    24576.f + 8191.f * (a - 24576.f) / (8191.f + a - 24576.f);
+                const auto sample = static_cast<int16_t>(std::copysign(y, x));
+                scratch[i] = sample;
+                peak = std::max(peak, std::abs(int(sample)));
+            }
+            capture_.push(scratch, chunk);
+            offset += chunk;
         }
-        capture_.push(pcm, frames);
         // Pair the publication of the ring write with the waiter's registration/recheck.
         std::atomic_thread_fence(std::memory_order_seq_cst);
         const int samples = micSamplesAtomic_.load(std::memory_order_relaxed);
@@ -303,6 +310,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream* stream, vo
         }
         micPeak_.store(peak / 32768.f, std::memory_order_relaxed);
     } else {
+        auto* pcm = static_cast<int16_t*>(data);
         if (latencyTuner_) (void)latencyTuner_->tune();
         const uint32_t count = frames * 2;
         const auto copied = playback_.pop(pcm, count);
