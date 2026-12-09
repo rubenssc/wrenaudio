@@ -95,7 +95,8 @@ fun HomeScreen(
         Text("WrenAudio", style = WrenTheme.type.title, color = colors.textSecondary)
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SignalOrb(phase, maxOf(session.micLevel, session.speakerLevel), onStandby)
+            SignalOrb(phase, maxOf(session.micLevel, session.speakerLevel), needsPairing,
+                if (needsPairing) onPairPc else onStandby)
             Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 style = WrenTheme.type.status, color = colors.textPrimary, textAlign = TextAlign.Center)
             Text(subtitle, style = WrenTheme.type.body, color = colors.textSecondary,
@@ -154,7 +155,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun SignalOrb(phase: ConnectionPhase, level: Float, onClick: () -> Unit) {
+private fun SignalOrb(phase: ConnectionPhase, level: Float, needsPairing: Boolean, onClick: () -> Unit) {
     val colors = WrenTheme.colors
     val connecting = phase == ConnectionPhase.Connecting || phase == ConnectionPhase.Reconnecting
     val active = phase == ConnectionPhase.Active
@@ -203,7 +204,11 @@ private fun SignalOrb(phase: ConnectionPhase, level: Float, onClick: () -> Unit)
         },
         tween(StateMotionMillis, easing = FastOutSlowInEasing), label = "Signal outer ring",
     )
-    val action = if (phase == ConnectionPhase.Stopped) "Turn on" else "Turn off"
+    val action = when {
+        needsPairing -> "Pair a computer"
+        phase == ConnectionPhase.Stopped -> "Turn on"
+        else -> "Turn off"
+    }
     Box(
         Modifier.size(184.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = action },

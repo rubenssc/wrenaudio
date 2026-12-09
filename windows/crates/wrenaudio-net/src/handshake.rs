@@ -101,6 +101,8 @@ pub(crate) async fn serve(
     bus: mpsc::Sender<Internal>,
 ) {
     let result = tokio::time::timeout(Duration::from_secs(12), async {
+        // Without a direct socket2 dependency, idle liveness is checked by the
+        // actor's 45-second Ping; authenticated reconnects replace stale sockets.
         stream.set_nodelay(true)?;
         let frame = read_frame::<_, 8>(&mut stream, 4).await?;
         let (kind, body) = decode_handshake_frame(&frame)?;

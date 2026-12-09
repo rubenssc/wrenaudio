@@ -1,4 +1,4 @@
-use crate::{AppConfig, NetError};
+use crate::{server::Internal, AppConfig, NetError};
 use std::{
     collections::VecDeque,
     net::{IpAddr, SocketAddr},
@@ -11,7 +11,7 @@ use tokio::{
     task::JoinHandle,
 };
 use wrenaudio_audio::{
-    create_codec, AudioBackend, AudioCodec, MicProcessor, MicSink, SpeakerSource,
+    create_codec, AudioBackend, AudioCodec, AudioError, MicProcessor, MicSink, SpeakerSource,
 };
 use wrenaudio_protocol::{
     AdaptiveJitterBuffer, AudioPacketCipher, AudioPacketHeader, PopOutcome, ReplayWindow,
@@ -66,23 +66,24 @@ impl MicRoute {
         })
     }
 
-    fn play(&mut self, now: Instant, stats: &mut AudioStats) {
+    fn play(&mut self, now: Instant, stats: &mut AudioStats) -> Result<(), AudioError> {
         // A late timer wakeup owes the sink more than one codec frame.
         for _ in 0..16 {
             if now < self.due {
-                return;
+                return Ok(());
             }
             self.due += self.interval;
-            if !self.play_frame(stats) {
+            if !self.play_frame(stats)? {
                 break;
             }
         }
         if self.due <= now {
             self.due = now + self.interval;
         }
+        Ok(())
     }
 
-    fn play_frame(&mut self, stats: &mut AudioStats) -> bool {
+    fn play_frame(&mut self, stats: &mut AudioStats) -> Result<bool, AudioError> {
         let frame_ms = u32::from(self.codec.preset().frame_samples()) / 48;
         self.jitter
             .trim_excess(self.jitter.target_depth_ms().div_ceil(frame_ms) as usize + 4);
@@ -97,7 +98,7 @@ impl MicRoute {
             },
             PopOutcome::Underrun => {
                 stats.mic_level = 0.0;
-                return false;
+                return Ok(false);
             }
         }
         .or_else(|_| self.codec.decode_plc())
@@ -105,8 +106,13 @@ impl MicRoute {
         self.processor.process(&mut pcm);
         stats.mic_level = self.processor.peak_level();
         if !pcm.is_empty() {
-            if let Err(error) = self.sink.push_frame(&pcm) {
-                tracing::debug!(%error, "mic output frame dropped");
+            match self.sink.push_frame(&pcm) {
+                Ok(()) => {}
+                Err(AudioError::ChannelClosed) => {
+                    tracing::warn!(stream_id = self.id, "Microphone render channel closed");
+                    return Err(AudioError::ChannelClosed);
+                }
+                Err(error) => tracing::debug!(%error, "mic output frame dropped"),
             }
         }
         let jitter = self.jitter.stats();
@@ -120,7 +126,7 @@ impl MicRoute {
         } else {
             100.0 * jitter.missing as f64 / total as f64
         };
-        true
+        Ok(true)
     }
 }
 
@@ -163,18 +169,23 @@ impl SpeakerRoute {
         })
     }
 
-    fn collect_capture(&mut self) {
+    fn collect_capture(&mut self) -> Result<(), AudioError> {
         // A WASAPI wakeup can deliver several 5 ms chunks at once.
         for _ in 0..16 {
             match self.source.recv_frame(Duration::ZERO) {
                 Ok(Some(frame)) => self.pending.extend(frame),
                 Ok(None) => break,
+                Err(AudioError::ChannelClosed) => {
+                    tracing::warn!(stream_id = self.id, "Speaker capture channel closed");
+                    return Err(AudioError::ChannelClosed);
+                }
                 Err(error) => {
                     tracing::debug!(%error, "speaker input unavailable");
                     break;
                 }
             }
         }
+        Ok(())
     }
 
     fn capture_packets<'a>(
@@ -183,7 +194,6 @@ impl SpeakerRoute {
         token: u32,
         stats: &'a mut AudioStats,
     ) -> impl Iterator<Item = (Vec<u8>, f32)> + 'a {
-        self.collect_capture();
         stats.speaker_level = 0.0;
         std::iter::from_fn(move || {
             self.packet(cipher, token, stats)
@@ -251,6 +261,7 @@ impl UdpPlane {
         remote_ip: IpAddr,
         token: u32,
         keys: &SessionKeys,
+        events: (u64, mpsc::Sender<Internal>),
     ) -> Self {
         let (commands, incoming) = mpsc::unbounded_channel();
         let (publish, stats) = watch::channel(AudioStats::default());
@@ -258,7 +269,9 @@ impl UdpPlane {
             mic: AudioPacketCipher::new(&keys.k_udp_mic),
             speaker: AudioPacketCipher::new(&keys.k_udp_spk),
         };
-        let task = tokio::spawn(run(socket, remote_ip, token, keys, incoming, publish));
+        let task = tokio::spawn(run(
+            socket, remote_ip, token, keys, incoming, publish, events,
+        ));
         Self {
             commands,
             stats,
@@ -530,6 +543,7 @@ async fn run(
     keys: DirectionKeys,
     mut incoming: mpsc::UnboundedReceiver<PlaneCommand>,
     publish: watch::Sender<AudioStats>,
+    (connection_id, events): (u64, mpsc::Sender<Internal>),
 ) {
     let started = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(5));
@@ -610,10 +624,20 @@ async fn run(
                 tick.tick().await;
             }, if active => {
                 let now = Instant::now();
-                if let Some(route) = &mut routes.mic {
-                    route.play(now, &mut stats);
+                if let Some(stream_id) = routes.mic.as_mut().and_then(|route| {
+                    route.play(now, &mut stats).err().map(|_| route.id)
+                }) {
+                    routes.mic = None;
+                    stats.mic_level = 0.0;
+                    let _ = events.send(Internal::MicStreamFailed(connection_id, stream_id)).await;
                 }
-                if let Some(route) = &mut routes.speaker {
+                if let Some(stream_id) = routes.speaker.as_mut().and_then(|route| {
+                    route.collect_capture().err().map(|_| route.id)
+                }) {
+                    routes.speaker = None;
+                    stats.speaker_level = 0.0;
+                    let _ = events.send(Internal::SpeakerStreamFailed(connection_id, stream_id)).await;
+                } else if let Some(route) = &mut routes.speaker {
                     let stream_id = route.id;
                     let mut sent_packets = route.sent_packets;
                     for (packet, level) in route.capture_packets(&keys.speaker, token, &mut stats) {
@@ -643,8 +667,42 @@ async fn run(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use wrenaudio_audio::{AudioError, InMemoryMockBackend};
+    use wrenaudio_audio::InMemoryMockBackend;
     use wrenaudio_protocol::CodecPreset;
+
+    #[test]
+    fn closed_audio_channels_surface_as_stream_failures() {
+        struct ClosedAudio;
+        impl MicSink for ClosedAudio {
+            fn push_frame(&mut self, _: &[i16]) -> Result<(), AudioError> {
+                Err(AudioError::ChannelClosed)
+            }
+        }
+        impl SpeakerSource for ClosedAudio {
+            fn recv_frame(&mut self, _: Duration) -> Result<Option<Vec<i16>>, AudioError> {
+                Err(AudioError::ChannelClosed)
+            }
+        }
+        let config = AppConfig {
+            codec_preset: CodecPreset::RawPcm5ms,
+            ..AppConfig::default()
+        };
+        let backend = InMemoryMockBackend::default();
+        let mut mic = MicRoute::open(&backend, "mock-render", &config, 1).unwrap();
+        mic.sink = Box::new(ClosedAudio);
+        for seq in 0..4 {
+            mic.jitter.push(seq, u64::from(seq) * 5, Some(vec![0; 480]));
+        }
+        assert!(matches!(
+            mic.play(mic.due, &mut AudioStats::default()),
+            Err(AudioError::ChannelClosed)
+        ));
+        let mut speaker = SpeakerRoute::open_source(Box::new(ClosedAudio), &config, 2).unwrap();
+        assert!(matches!(
+            speaker.collect_capture(),
+            Err(AudioError::ChannelClosed)
+        ));
+    }
 
     #[test]
     fn microphone_plays_every_frame_due_after_a_late_tick() {
@@ -667,7 +725,7 @@ mod tests {
         }
 
         let late = route.due + Duration::from_millis(15);
-        route.play(late, &mut stats);
+        route.play(late, &mut stats).unwrap();
 
         let mut reference = MicProcessor::new(0.0, -55.0, false);
         for sample in 1..=4_i16 {
@@ -698,6 +756,7 @@ mod tests {
                 .unwrap();
         }
 
+        route.collect_capture().unwrap();
         let packets: Vec<_> = route.capture_packets(&cipher, 1, &mut stats).collect();
         assert_eq!(packets.len(), 8);
         for (seq, (packet, _)) in (0_u32..).zip(packets) {
@@ -755,7 +814,7 @@ mod tests {
         }
         let mut stats = AudioStats::default();
         for _ in 0..3 {
-            assert!(route.play_frame(&mut stats));
+            assert!(route.play_frame(&mut stats).unwrap());
             assert_eq!(mic.try_recv().unwrap().len(), 480);
         }
         assert_eq!(fec_calls.load(Ordering::Relaxed), 1);

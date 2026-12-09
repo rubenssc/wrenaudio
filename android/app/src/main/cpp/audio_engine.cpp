@@ -158,7 +158,9 @@ bool AudioEngine::openStream(bool input, AudioProfile p) {
     builder.setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium);
     builder.setFormat(oboe::AudioFormat::I16);
     builder.setFormatConversionAllowed(true);
-    builder.setChannelCount(input ? 1 : 2);
+    builder.setChannelConversionAllowed(true);
+    const int channels = input ? 1 : 2;
+    builder.setChannelCount(channels);
     builder.setDataCallback(this);
     builder.setErrorCallback(recovery_);
     const bool call = p == AudioProfile::FullDuplexAec;
@@ -192,6 +194,13 @@ bool AudioEngine::openStream(bool input, AudioProfile p) {
             WREN_LOGW("Oboe %s openStream failed: api=%d sharing=%d perf=%d error=%s",
                       direction, static_cast<int>(attempt.api), static_cast<int>(attempt.sharing),
                       static_cast<int>(attempt.performance), oboe::convertToText(result));
+            continue;
+        }
+        if (stream->getChannelCount() != channels) {
+            WREN_LOGW("Oboe %s channel mismatch: expected=%d actual=%d",
+                      direction, channels, stream->getChannelCount());
+            stream->close();
+            stream.reset();
             continue;
         }
         if (!input) {

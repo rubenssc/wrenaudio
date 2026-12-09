@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- Prepared two-stage Authenticode signing for tagged Windows releases through SignPath Foundation.
+
+### Changed
+- Unified the Windows and Android app icons under the Monoline Wren design.
+- Reduced the Android release APK by 92.3% to 4.17 MB and the Windows executable by 61.8% to 8.57 MB.
+- Hardened CI and release packaging with version checks, tests for both Android variants, artifact size and compatibility checks, and an installer compilation smoke test.
+
+### Fixed
+- Hardened audio capture and playback, automatic reconnect, and Android audio routing ahead of the next release.
+
 ## [0.1.0] - 2026-12-04
 
 ### Added
@@ -13,3 +24,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Windows Rust application (`wrenaudio-protocol`, `wrenaudio-audio`, `wrenaudio-net`, `wrenaudio-app`) with WASAPI (`IAudioClient3`) virtual-cable and loopback bridge, automatic `IAudioSessionManager2` / `IAudioMeterInformation` wake-on-demand, zero-touch audio routing, bundled static `libopus` (`Fast`, `Balanced`, `Lossless`), RNNoise (`nnnoiseless`) + 80 Hz high-pass filter, adaptive jitter buffer, PI clock-drift resampling, 6-state system tray, single-instance focus wake, and opaque `egui` console.
 - Android application (`dev.wrenaudio.app`) with Kotlin + Jetpack Compose Quiet Signal UI, Liquid Glass navigation bar, C++20 Oboe/AAudio + `libopus 1.5.2` JNI engine, zero-WakeLock `StandbyService`, smart `Media` / `Mic` / `FullDuplexAec` profile switching, and synchronized audio quality controls.
 - Release packaging and automation: embedded Windows app icon and version metadata, Inno Setup 6 Windows installer (`packaging/windows/wrenaudio.iss`), Android release APK signing support, local packager (`scripts/build-release.ps1`), and tag-driven GitHub Releases workflow (`.github/workflows/release.yml`).
+
+[Unreleased]: https://github.com/rubenssc/wrenaudio/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/rubenssc/wrenaudio/releases/tag/v0.1.0

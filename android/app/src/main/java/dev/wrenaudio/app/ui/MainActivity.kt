@@ -110,7 +110,8 @@ class MainActivity : ComponentActivity() {
         val colors = WrenTheme.colors
         val tabState = rememberSaveableStateHolder()
         val active = state.standby.phase == ConnectionPhase.Active
-        val privacyMuted = active && state.standby.privacyMuted
+        val privacyMuted = (active || state.standby.phase == ConnectionPhase.Standby) && state.standby.privacyMuted
+        val showMicAction = active || privacyMuted
         val tabs = remember {
             listOf(
                 LiquidGlassTab("Home", Icons.Rounded.Home),
@@ -186,17 +187,17 @@ class MainActivity : ComponentActivity() {
                     backdropState = backdrop,
                     pageBackground = colors.background,
                     actionIcon = when {
-                        !active -> Icons.Rounded.Add
+                        !showMicAction -> Icons.Rounded.Add
                         privacyMuted -> WrenIcons.MicOff
                         else -> WrenIcons.Mic
                     },
                     actionContentDescription = when {
-                        !active -> "Pair a computer"
+                        !showMicAction -> "Pair a computer"
                         privacyMuted -> "Unmute microphone"
                         else -> "Mute microphone"
                     },
                     onActionClick = {
-                        if (active) model.togglePrivacyMute(this@MainActivity) else model.openPairing()
+                        if (showMicAction) model.togglePrivacyMute(this@MainActivity) else model.openPairing()
                     },
                     modifier = Modifier.align(Alignment.BottomCenter),
                     actionAccent = if (privacyMuted) colors.danger else null,

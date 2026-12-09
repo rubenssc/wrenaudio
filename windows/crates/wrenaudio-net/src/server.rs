@@ -1,4 +1,5 @@
 use crate::{
+    discovery::pairing_ipv4,
     handshake,
     udp::{AudioStats, MicRoute, PlaneCommand, SpeakerRoute, UdpPlane},
     AppConfig, ConfigStore, DiscoveryAdvertiser, NetError, OverrideMode, PairedPhone,
@@ -6,7 +7,7 @@ use crate::{
 use rand::{rngs::OsRng, Rng};
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -65,6 +66,10 @@ pub struct RuntimeSnapshot {
 }
 
 impl RuntimeSnapshot {
+    pub fn speaker_disabled(&self, config: &AppConfig) -> bool {
+        Routes::resolve(config, &self.endpoints).speaker_disabled()
+    }
+
     pub fn resolved_audio_endpoints(&self, config: &AppConfig) -> [Option<&AudioEndpointInfo>; 4] {
         let routes = Routes::resolve(config, &self.endpoints);
         [
@@ -238,6 +243,7 @@ impl WrenServer {
             epoch: Instant::now(),
         };
         actor.refresh_endpoints();
+        actor.restart_monitor();
         actor.refresh_advertising();
         actor.publish_snapshot();
         let task = tokio::spawn(actor.run(listener, incoming, events, shutdown));
@@ -314,6 +320,8 @@ pub(crate) enum Internal {
     Connected(Box<PendingSession>),
     Control(u64, ControlMessage),
     Disconnected(u64),
+    MicStreamFailed(u64, u16),
+    SpeakerStreamFailed(u64, u16),
 }
 
 struct Connection {
@@ -382,9 +390,15 @@ impl Connection {
         Ok(id)
     }
 
-    fn plane(&mut self, udp: &Arc<UdpSocket>) -> &UdpPlane {
+    fn plane(&mut self, udp: &Arc<UdpSocket>, bus: &mpsc::Sender<Internal>) -> &UdpPlane {
         self.plane.get_or_insert_with(|| {
-            UdpPlane::spawn(Arc::clone(udp), self.remote_ip, self.token, &self.keys)
+            UdpPlane::spawn(
+                Arc::clone(udp),
+                self.remote_ip,
+                self.token,
+                &self.keys,
+                (self.id, bus.clone()),
+            )
         })
     }
 
@@ -474,19 +488,14 @@ impl Routes {
                 .find(|e| other_render(e) && e.is_default)
                 .map(|e| e.id.clone())
         })
-        .or_else(|| mic_render.as_ref().filter(|id| !id.is_empty()).cloned())
         .or_else(|| {
             endpoints
                 .iter()
-                .find(|e| e.flow == EndpointFlow::Render && e.channels <= 2)
+                .find(|e| other_render(e) && e.channels <= 2)
                 .map(|e| e.id.clone())
         })
-        .or_else(|| {
-            endpoints
-                .iter()
-                .find(|e| e.flow == EndpointFlow::Render)
-                .map(|e| e.id.clone())
-        });
+        .or_else(|| endpoints.iter().find(other_render).map(|e| e.id.clone()))
+        .or_else(|| mic_render.as_ref().filter(|id| !id.is_empty()).cloned());
         let speaker_capture =
             valid(&config.speaker_capture_endpoint_id, None).or_else(|| speaker_render.clone());
         Self {
@@ -495,6 +504,22 @@ impl Routes {
             speaker_render,
             speaker_capture,
         }
+    }
+
+    fn speaker_disabled(&self) -> bool {
+        self.speaker_capture.as_deref() == Some("")
+    }
+
+    fn monitored_endpoints(&self) -> (Option<&str>, Option<&str>) {
+        let mic = self
+            .mic_capture
+            .as_deref()
+            .filter(|id| !id.is_empty() && self.mic_render.as_deref() != Some(""));
+        let speaker = self
+            .speaker_render
+            .as_deref()
+            .filter(|id| !id.is_empty() && !self.speaker_disabled());
+        (mic, speaker)
     }
 
     fn shares_cable(&self) -> bool {
@@ -635,7 +660,6 @@ impl Actor {
             speaker_capture = ?endpoint_name(routes.speaker_capture.as_deref()),
             "Resolved audio routes"
         );
-        self.restart_monitor();
     }
 
     fn restart_monitor(&mut self) {
@@ -643,11 +667,10 @@ impl Actor {
         for _ in self.activity_rx.try_iter() {}
         let cfg = &self.snapshot.config;
         let routes = self.routes();
-        self.mic_demand = false;
-        self.speaker_demand = false;
+        let (mic, speaker) = routes.monitored_endpoints();
         let config = ActivityMonitorConfig {
-            mic_capture_endpoint_id: routes.mic_capture,
-            speaker_render_endpoint_id: routes.speaker_render,
+            mic_capture_endpoint_id: mic.map(str::to_owned),
+            speaker_render_endpoint_id: speaker.map(str::to_owned),
             mic_release_grace_ms: cfg.mic_idle_timeout_ms,
             speaker_silence_timeout_ms: cfg.speaker_idle_timeout_ms,
             ..ActivityMonitorConfig::default()
@@ -733,8 +756,15 @@ impl Actor {
     fn new_pairing(&mut self) {
         let mut ip = self.tcp_addr.ip();
         if ip.is_unspecified() {
-            ip = local_ip_address::local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+            let Some(lan_ip) = pairing_ipv4() else {
+                self.pairing = None;
+                self.snapshot.last_error =
+                    Some("No usable LAN IPv4 address for pairing. Connect this PC to the local network and try again.".into());
+                return;
+            };
+            ip = IpAddr::V4(lan_ip);
         }
+        self.snapshot.last_error = None;
         let pin = format!("{:06}", OsRng.gen_range(0..1_000_000));
         let name = self.snapshot.config.pc_name.clone();
         let uri = PairingUri {
@@ -794,12 +824,16 @@ impl Actor {
         }
         if matches!(command, AppCommand::RefreshEndpoints) {
             self.snapshot.last_error = None;
+            let old_routes = self.routes();
             self.refresh_endpoints();
+            self.restart_monitor();
+            self.stop_changed_routes(&old_routes).await?;
             return self.reconcile().await;
         }
         let old = self.snapshot.config.clone();
         let mut next = old.clone();
-        let pre_auto_routes = matches!(command, AppCommand::AutoConfigure).then(|| self.routes());
+        let old_routes = self.routes();
+        let auto_configure = matches!(command, AppCommand::AutoConfigure);
         match command {
             AppCommand::AutoConfigure => {
                 next.mic_render_endpoint_id = None;
@@ -811,14 +845,14 @@ impl Actor {
                 {
                     next.mic_override = OverrideMode::Auto;
                 }
-                if (old.speaker_render_endpoint_id.as_deref() == Some("")
-                    || old.speaker_capture_endpoint_id.as_deref() == Some(""))
-                    && next.speaker_override == OverrideMode::Muted
-                {
+                if old_routes.speaker_disabled() && next.speaker_override == OverrideMode::Muted {
                     next.speaker_override = OverrideMode::Auto;
                 }
             }
             AppCommand::TestSpeakerTone => {
+                if old_routes.speaker_disabled() {
+                    return Ok(());
+                }
                 let Some(conn) = &mut self.connection else {
                     self.snapshot.last_error =
                         Some("Connect a phone before testing speaker.".into());
@@ -849,9 +883,10 @@ impl Actor {
         if old.pc_name != next.pc_name {
             self.refresh_advertising();
         }
-        if old.mic_capture_endpoint_id != next.mic_capture_endpoint_id
-            || old.speaker_render_endpoint_id != next.speaker_render_endpoint_id
-            || old.mic_render_endpoint_id != next.mic_render_endpoint_id
+        if auto_configure {
+            self.refresh_endpoints();
+        }
+        if old_routes.monitored_endpoints() != self.routes().monitored_endpoints()
             || old.mic_idle_timeout_ms != next.mic_idle_timeout_ms
             || old.speaker_idle_timeout_ms != next.speaker_idle_timeout_ms
         {
@@ -867,13 +902,8 @@ impl Actor {
         }
         if let Some(conn) = &mut self.connection {
             let codec_changed = old.codec_preset != next.codec_preset;
-            if codec_changed || old.mic_render_endpoint_id != next.mic_render_endpoint_id {
+            if codec_changed {
                 conn.stop_mic().await?;
-            }
-            if codec_changed
-                || old.speaker_render_endpoint_id != next.speaker_render_endpoint_id
-                || old.speaker_capture_endpoint_id != next.speaker_capture_endpoint_id
-            {
                 conn.stop_speaker().await?;
             }
             if codec_changed && conn.audio_quality_control {
@@ -886,7 +916,7 @@ impl Actor {
                 != (next.mic_gain_db, next.noise_suppression, next.noise_gate_db)
             {
                 conn.send(ControlMessage::SetMicConfig {
-                    gain_db: next.mic_gain_db,
+                    gain_db: 0.0,
                     noise_suppression: next.noise_suppression,
                     noise_gate_db: next.noise_gate_db,
                 })
@@ -905,10 +935,7 @@ impl Actor {
                     .await?;
             }
         }
-        if let Some(old_routes) = pre_auto_routes {
-            self.refresh_endpoints();
-            self.stop_changed_routes(&old_routes).await?;
-        }
+        self.stop_changed_routes(&old_routes).await?;
         self.reconcile().await
     }
 
@@ -961,6 +988,13 @@ impl Actor {
                 let _ = reply.send(self.phone(key).is_some());
             }
             Internal::Connected(pending) => {
+                if self
+                    .connection
+                    .as_ref()
+                    .is_some_and(|conn| conn.phone_key == pending.phone_key)
+                {
+                    self.disconnect();
+                }
                 if self.connection.is_none() {
                     if let Some(phone) = self.phone(pending.phone_key) {
                         let conn = Connection::new(*pending, self.bus.clone());
@@ -978,6 +1012,26 @@ impl Actor {
             Internal::Disconnected(id) => {
                 if self.connection.as_ref().is_some_and(|conn| conn.id == id) {
                     self.disconnect();
+                }
+            }
+            Internal::MicStreamFailed(id, stream_id) => {
+                if let Some(conn) = self
+                    .connection
+                    .as_mut()
+                    .filter(|conn| conn.id == id && conn.mic_id == Some(stream_id))
+                {
+                    conn.stop_mic().await?;
+                    self.reconcile().await?;
+                }
+            }
+            Internal::SpeakerStreamFailed(id, stream_id) => {
+                if let Some(conn) = self
+                    .connection
+                    .as_mut()
+                    .filter(|conn| conn.id == id && conn.speaker_id == Some(stream_id))
+                {
+                    conn.stop_speaker().await?;
+                    self.reconcile().await?;
                 }
             }
             Internal::Control(id, message) => {
@@ -1057,6 +1111,7 @@ impl Actor {
                 StreamActivityEvent::EndpointsChanged => {
                     let old_routes = self.routes();
                     self.refresh_endpoints();
+                    self.restart_monitor();
                     self.stop_changed_routes(&old_routes).await?;
                     changed = true;
                 }
@@ -1106,8 +1161,10 @@ impl Actor {
             return Ok(());
         };
         let testing_speaker = self.test_tone_until.is_some();
-        let mut mic = cfg.mic_override.permits(self.mic_demand);
-        let mut speaker = testing_speaker || cfg.speaker_override.permits(self.speaker_demand);
+        let mut mic =
+            routes.mic_render.as_deref() != Some("") && cfg.mic_override.permits(self.mic_demand);
+        let mut speaker = !routes.speaker_disabled()
+            && (testing_speaker || cfg.speaker_override.permits(self.speaker_demand));
         self.snapshot.routing_note = None;
         if !testing_speaker && mic && speaker && routes.shares_cable() {
             // A single virtual cable must not send the received microphone back to the phone.
@@ -1145,13 +1202,13 @@ impl Actor {
                 .and_then(|ep| MicRoute::open(self.backend.as_ref(), ep, cfg, id));
             match opened {
                 Ok(route) => {
-                    conn.plane(&self.socket)
+                    conn.plane(&self.socket, &self.bus)
                         .send(PlaneCommand::Mic(Some(Box::new(route))));
                     conn.send(ControlMessage::StartMic {
                         stream_id: id,
                         codec: cfg.codec_preset,
                         noise_suppression: cfg.noise_suppression,
-                        gain_db: cfg.mic_gain_db,
+                        gain_db: 0.0,
                     })
                     .await?;
                     tracing::info!(stream_id = id, codec = ?cfg.codec_preset, "Sent StartMic");
@@ -1177,7 +1234,7 @@ impl Actor {
             };
             match opened {
                 Ok(route) => {
-                    conn.plane(&self.socket)
+                    conn.plane(&self.socket, &self.bus)
                         .send(PlaneCommand::Speaker(Some(Box::new(route))));
                     let (volume, muted) = if testing_speaker {
                         (0.8, false)
@@ -1265,7 +1322,32 @@ mod tests {
     }
 
     #[test]
-    fn automatic_speaker_render_uses_stereo_cable_not_companion() {
+    fn disabled_routes_are_not_monitored_and_capture_override_takes_precedence() {
+        let endpoints = [
+            route_test_endpoint("CABLE Output", EndpointFlow::Capture, true, false),
+            route_test_endpoint("HDMI", EndpointFlow::Render, false, true),
+        ];
+        let mut config = AppConfig {
+            mic_render_endpoint_id: Some(String::new()),
+            speaker_capture_endpoint_id: Some(String::new()),
+            ..AppConfig::default()
+        };
+        let routes = Routes::resolve(&config, &endpoints);
+        assert!(routes.speaker_disabled());
+        assert_eq!(routes.monitored_endpoints(), (None, None));
+
+        config.speaker_render_endpoint_id = Some(String::new());
+        config.speaker_capture_endpoint_id = None;
+        assert!(Routes::resolve(&config, &endpoints).speaker_disabled());
+
+        config.speaker_capture_endpoint_id = Some("CABLE Output".into());
+        let routes = Routes::resolve(&config, &endpoints);
+        assert!(!routes.speaker_disabled());
+        assert_eq!(routes.monitored_endpoints(), (None, None));
+    }
+
+    #[test]
+    fn automatic_speaker_render_uses_multichannel_alternative_before_sharing_mic_cable() {
         let render = |name: &str, channels, is_virtual_hint| AudioEndpointInfo {
             id: name.into(),
             name: name.into(),
@@ -1281,8 +1363,13 @@ mod tests {
             render(stereo, 2, true),
         ];
         let routes = Routes::resolve(&AppConfig::default(), &endpoints);
-        assert_eq!(routes.speaker_render.as_deref(), Some(stereo));
-        assert_eq!(routes.speaker_capture.as_deref(), Some(stereo));
+        assert_eq!(routes.mic_render.as_deref(), Some(stereo));
+        assert_eq!(
+            routes.speaker_render.as_deref(),
+            Some("CABLE In 16ch (VB-Audio Virtual Cable)")
+        );
+        assert_eq!(routes.speaker_capture, routes.speaker_render);
+        assert!(!routes.shares_cable());
     }
 
     #[test]

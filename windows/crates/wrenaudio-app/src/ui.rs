@@ -11,9 +11,7 @@ use egui::{
 use qrcode::{Color, QrCode};
 use tokio::sync::{mpsc, watch};
 use wrenaudio_audio::{AudioEndpointInfo, EndpointFlow};
-use wrenaudio_net::{
-    AppCommand, AppConfig, ConnectionStatus, OverrideMode, PairingStatus, RuntimeSnapshot,
-};
+use wrenaudio_net::{AppCommand, ConnectionStatus, OverrideMode, PairingStatus, RuntimeSnapshot};
 use wrenaudio_protocol::{CodecPreset, PairingUri};
 
 use crate::{
@@ -147,7 +145,7 @@ impl WrenUiApp {
                 TrayAction::Mic(mode) if !disabled(&snapshot.config.mic_render_endpoint_id) => {
                     self.send(AppCommand::SetMicOverride(mode));
                 }
-                TrayAction::Speaker(mode) if !speaker_disabled(&snapshot.config) => {
+                TrayAction::Speaker(mode) if !snapshot.speaker_disabled(&snapshot.config) => {
                     self.send(AppCommand::SetSpeakerOverride(mode));
                 }
                 TrayAction::Mic(_) | TrayAction::Speaker(_) => {
@@ -281,7 +279,7 @@ impl WrenUiApp {
         let [mic_render, mic_monitor, speaker_source, speaker_loopback] =
             state.resolved_audio_endpoints(&state.config);
         let mic_disabled = disabled(&state.config.mic_render_endpoint_id);
-        let speaker_disabled = speaker_disabled(&state.config);
+        let speaker_disabled = state.speaker_disabled(&state.config);
         ui.label(RichText::new("Audio controls").size(15.0).strong());
         ui.columns(2, |cols| {
             let mic = theme::card(&mut cols[0], |ui| {
@@ -444,7 +442,7 @@ impl WrenUiApp {
             } else {
                 "Virtual microphone"
             };
-            let speaker_badge = if speaker_disabled(&config) {
+            let speaker_badge = if state.speaker_disabled(&config) {
                 "Disabled"
             } else if config.speaker_render_endpoint_id.is_none()
                 && config.speaker_capture_endpoint_id.is_none()
@@ -520,7 +518,7 @@ impl WrenUiApp {
                                     "Virtual Mic Input",
                                     &mut config.mic_render_endpoint_id,
                                     &state.endpoints,
-                                    EndpointFlow::Render,
+                                    Some(EndpointFlow::Render),
                                     automatic[0],
                                 );
                                 changed |= endpoint_picker(
@@ -528,7 +526,7 @@ impl WrenUiApp {
                                     "Mic Activity Monitor",
                                     &mut config.mic_capture_endpoint_id,
                                     &state.endpoints,
-                                    EndpointFlow::Capture,
+                                    Some(EndpointFlow::Capture),
                                     automatic[1],
                                 );
                                 changed |= endpoint_picker(
@@ -536,7 +534,7 @@ impl WrenUiApp {
                                     "PC Audio Source",
                                     &mut config.speaker_render_endpoint_id,
                                     &state.endpoints,
-                                    EndpointFlow::Render,
+                                    Some(EndpointFlow::Render),
                                     automatic[2],
                                 );
                                 changed |= endpoint_picker(
@@ -544,7 +542,7 @@ impl WrenUiApp {
                                     "Loopback Capture",
                                     &mut config.speaker_capture_endpoint_id,
                                     &state.endpoints,
-                                    EndpointFlow::Capture,
+                                    None,
                                     automatic[3],
                                 );
                                 changed
@@ -579,10 +577,8 @@ impl WrenUiApp {
                 }
                 ui.separator();
                 card_title(ui, "Microphone");
-                changed |= ui.add(egui::Slider::new(&mut config.mic_gain_db, -12.0..=24.0)
-                    .suffix(" dB").text("Mic Boost")).changed();
-                changed |= ui.add(egui::Slider::new(&mut config.noise_gate_db, -80.0..=-20.0)
-                    .suffix(" dB").text("Noise Gate")).changed();
+                changed |= settings_slider(ui, &mut config.mic_gain_db, -12.0..=24.0, "Mic Boost", " dB");
+                changed |= settings_slider(ui, &mut config.noise_gate_db, -80.0..=-20.0, "Noise Gate", " dB");
                 changed |= ui.checkbox(&mut config.noise_suppression, "Noise Suppression").changed();
                 changed
             }).inner
@@ -591,20 +587,20 @@ impl WrenUiApp {
             card_title(ui, "Startup and power");
             let changed = ui
                 .add_enabled_ui(controls, |ui| {
-                    let mic = ui
-                        .add(
-                            egui::Slider::new(&mut config.mic_idle_timeout_ms, 0..=10_000)
-                                .suffix(" ms")
-                                .text("Mic Auto-Sleep"),
-                        )
-                        .changed();
-                    let speaker = ui
-                        .add(
-                            egui::Slider::new(&mut config.speaker_idle_timeout_ms, 0..=15_000)
-                                .suffix(" ms")
-                                .text("Speaker Auto-Sleep"),
-                        )
-                        .changed();
+                    let mic = settings_slider(
+                        ui,
+                        &mut config.mic_idle_timeout_ms,
+                        0..=10_000,
+                        "Mic Auto-Sleep",
+                        " ms",
+                    );
+                    let speaker = settings_slider(
+                        ui,
+                        &mut config.speaker_idle_timeout_ms,
+                        0..=15_000,
+                        "Speaker Auto-Sleep",
+                        " ms",
+                    );
                     let sync = ui
                         .checkbox(&mut config.sync_speaker_volume, "Sync PC Volume to Phone")
                         .changed();
@@ -823,7 +819,8 @@ impl Presence {
             ConnectionStatus::Connected { .. } => {
                 let mic_muted = state.phone_privacy_muted
                     || matches!(state.config.mic_override, OverrideMode::Muted);
-                let speaker_muted = matches!(state.config.speaker_override, OverrideMode::Muted);
+                let speaker_muted = state.phone_privacy_muted
+                    || matches!(state.config.speaker_override, OverrideMode::Muted);
                 match (
                     state.mic_active && !mic_muted,
                     state.speaker_active && !speaker_muted,
@@ -987,8 +984,35 @@ fn disabled(endpoint_id: &Option<String>) -> bool {
     endpoint_id.as_deref() == Some(DISABLED)
 }
 
-fn speaker_disabled(config: &AppConfig) -> bool {
-    disabled(&config.speaker_render_endpoint_id) && disabled(&config.speaker_capture_endpoint_id)
+fn settings_slider<T: egui::emath::Numeric + Send + Sync>(
+    ui: &mut Ui,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    label: &str,
+    suffix: &str,
+) -> bool {
+    // Keep uncommitted slider values separate from the latest server snapshot.
+    let id = ui.make_persistent_id(label);
+    let mut draft = ui.data(|data| data.get_temp::<T>(id)).unwrap_or(*value);
+    let response = ui.add(
+        egui::Slider::new(&mut draft, range)
+            .suffix(suffix)
+            .text(label),
+    );
+    if !ui.is_enabled()
+        || response.drag_stopped()
+        || response.lost_focus()
+        || (response.changed() && !response.is_pointer_button_down_on() && !response.has_focus())
+    {
+        ui.data_mut(|data| data.remove::<T>(id));
+        if ui.is_enabled() && draft != *value {
+            *value = draft;
+            return true;
+        }
+    } else if response.changed() {
+        ui.data_mut(|data| data.insert_temp(id, draft));
+    }
+    false
 }
 
 fn has_virtual_cable(state: &RuntimeSnapshot) -> bool {
@@ -1061,13 +1085,13 @@ fn endpoint_picker(
     label: &str,
     selected: &mut Option<String>,
     endpoints: &[AudioEndpointInfo],
-    flow: EndpointFlow,
+    flow: Option<EndpointFlow>,
     automatic: Option<&AudioEndpointInfo>,
 ) -> bool {
     ui.label(label);
     let auto_label = automatic.map_or_else(
         || "Auto".to_owned(),
-        |endpoint| format!("Auto: {}", short_device_name(&endpoint.name)),
+        |endpoint| format!("Auto: {}", endpoint_picker_label(endpoint, flow, true)),
     );
     let selected_text = match selected.as_deref() {
         None => auto_label.clone(),
@@ -1077,7 +1101,7 @@ fn endpoint_picker(
             .find(|endpoint| endpoint.id == id)
             .map_or_else(
                 || "Unavailable device".to_owned(),
-                |endpoint| short_device_name(&endpoint.name),
+                |endpoint| endpoint_picker_label(endpoint, flow, true),
             ),
     };
     let changed = ComboBox::from_id_salt(label)
@@ -1088,11 +1112,16 @@ fn endpoint_picker(
             changed |= ui
                 .selectable_value(selected, Some(DISABLED.into()), "Disabled")
                 .changed();
-            for endpoint in endpoints.iter().filter(|endpoint| {
-                std::mem::discriminant(&endpoint.flow) == std::mem::discriminant(&flow)
-            }) {
+            for endpoint in endpoints
+                .iter()
+                .filter(|endpoint| flow.is_none_or(|flow| endpoint.flow == flow))
+            {
                 changed |= ui
-                    .selectable_value(selected, Some(endpoint.id.clone()), endpoint.name.as_str())
+                    .selectable_value(
+                        selected,
+                        Some(endpoint.id.clone()),
+                        endpoint_picker_label(endpoint, flow, false),
+                    )
                     .changed();
             }
             changed
@@ -1101,6 +1130,25 @@ fn endpoint_picker(
         .unwrap_or(false);
     ui.end_row();
     changed
+}
+
+fn endpoint_picker_label(
+    endpoint: &AudioEndpointInfo,
+    flow: Option<EndpointFlow>,
+    short: bool,
+) -> String {
+    let mut name = if short {
+        short_device_name(&endpoint.name)
+    } else {
+        endpoint.name.clone()
+    };
+    if flow.is_none() {
+        name.push_str(match endpoint.flow {
+            EndpointFlow::Render => " (Render)",
+            EndpointFlow::Capture => " (Capture)",
+        });
+    }
+    name
 }
 
 fn telemetry(ui: &mut Ui, state: &RuntimeSnapshot) {

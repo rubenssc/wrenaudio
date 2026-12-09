@@ -1,8 +1,8 @@
 [CmdletBinding()]
 param(
-    [ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z]+(?:[.+-][0-9A-Za-z]+)*)?\z')]
-    [string]$Version = "0.1.0",
+    [string]$Version,
     [switch]$SkipBuild,
+    [switch]$SkipTests,
     [string]$OutputRoot = "dist"
 )
 
@@ -75,13 +75,41 @@ function Test-ApkSigningBlock([string]$ApkPath) {
 }
 
 $repo = Split-Path -Parent $PSScriptRoot
+$windowsDir = Join-Path $repo "windows"
+$androidDir = Join-Path $repo "android"
+$manifest = Get-Content -LiteralPath (Join-Path $windowsDir "Cargo.toml") -Raw
+$workspacePackage = [regex]::Match($manifest, '(?ms)^[ \t]*\[workspace\.package\][ \t]*(?:#[^\r\n]*)?\r?\n(?<body>.*?)(?=^[ \t]*\[|\z)')
+$cargoVersion = [regex]::Match($workspacePackage.Groups['body'].Value, '(?m)^[ \t]*version[ \t]*=[ \t]*"([^"]+)"').Groups[1].Value
+if (-not $cargoVersion) {
+    throw "Could not read workspace.package.version from windows/Cargo.toml."
+}
+if (-not $PSBoundParameters.ContainsKey("Version")) {
+    $Version = $cargoVersion
+}
+if ($Version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z') {
+    throw "Expected a version such as 0.1.0."
+}
+if ($Version -cne $cargoVersion) {
+    throw "Release version $Version does not match workspace.package.version ($cargoVersion)."
+}
+$gradle = Get-Content -LiteralPath (Join-Path $androidDir "app\build.gradle.kts") -Raw
+$androidVersion = [regex]::Match($gradle, '(?m)^[ \t]*versionName[ \t]*=[ \t]*"([^"]+)"').Groups[1].Value
+if ($Version -cne $androidVersion) {
+    throw "Release version $Version does not match Android versionName ($androidVersion)."
+}
+
 if (-not [IO.Path]::IsPathRooted($OutputRoot)) {
     $OutputRoot = Join-Path $repo $OutputRoot
 }
 $output = [IO.Path]::GetFullPath((Join-Path $OutputRoot "v$Version"))
-$windowsDir = Join-Path $repo "windows"
-$androidDir = Join-Path $repo "android"
 $localSdk = Join-Path $env:LOCALAPPDATA "Android\Sdk"
+$sdkRoot = if ($env:ANDROID_HOME) {
+    $env:ANDROID_HOME
+} elseif ($env:ANDROID_SDK_ROOT) {
+    $env:ANDROID_SDK_ROOT
+} else {
+    $localSdk
+}
 $studioJava = Join-Path $env:ProgramFiles "Android\Android Studio\jbr"
 if (-not $env:JAVA_HOME -and (Test-Path -LiteralPath $studioJava -PathType Container)) {
     $env:JAVA_HOME = $studioJava
@@ -90,8 +118,8 @@ if (-not $env:JAVA_HOME -and (Test-Path -LiteralPath $studioJava -PathType Conta
 if (-not $SkipBuild) {
     $env:TEMP = Join-Path $env:LOCALAPPDATA "Temp"
     $env:TMP = $env:TEMP
-    if (-not $env:ANDROID_HOME -and (Test-Path -LiteralPath $localSdk -PathType Container)) {
-        $env:ANDROID_HOME = $localSdk
+    if (-not $env:ANDROID_HOME -and (Test-Path -LiteralPath $sdkRoot -PathType Container)) {
+        $env:ANDROID_HOME = $sdkRoot
     }
     if (-not (Get-Command windres.exe, x86_64-w64-mingw32-windres.exe -ErrorAction SilentlyContinue)) {
         $mingw = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin"
@@ -105,6 +133,28 @@ if (-not $SkipBuild) {
     }
     if (-not $env:CMAKE_GENERATOR -and (Get-Command windres.exe, x86_64-w64-mingw32-windres.exe -ErrorAction SilentlyContinue)) {
         $env:CMAKE_GENERATOR = "MinGW Makefiles"
+    }
+
+    if (-not $SkipTests) {
+        Push-Location $windowsDir
+        try {
+            & cargo test --workspace
+            if ($LASTEXITCODE -ne 0) {
+                throw "Windows tests failed (exit $LASTEXITCODE)."
+            }
+        } finally {
+            Pop-Location
+        }
+
+        Push-Location $androidDir
+        try {
+            & .\gradlew.bat testDebugUnitTest testReleaseUnitTest
+            if ($LASTEXITCODE -ne 0) {
+                throw "Android JVM tests failed (exit $LASTEXITCODE)."
+            }
+        } finally {
+            Pop-Location
+        }
     }
 
     Push-Location $windowsDir
@@ -133,7 +183,7 @@ if (-not (Test-Path -LiteralPath $apk -PathType Leaf)) {
     throw "Signed app-release.apk was not found. Configure Android release signing and build again."
 }
 
-$buildTools = Join-Path $localSdk "build-tools"
+$buildTools = Join-Path $sdkRoot "build-tools"
 $apksigner = Get-ChildItem -LiteralPath $buildTools -Directory -ErrorAction SilentlyContinue |
     Sort-Object { ($_.Name -split '-')[0] -as [version] } -Descending |
     ForEach-Object { Join-Path $_.FullName "apksigner.bat" } |
@@ -211,4 +261,4 @@ $checksums = foreach ($artifact in ($artifacts | Sort-Object)) {
     $hash = Get-FileHash -LiteralPath $artifact -Algorithm SHA256
     "{0}  {1}" -f $hash.Hash.ToLowerInvariant(), [IO.Path]::GetFileName($artifact)
 }
-$checksums | Set-Content -LiteralPath (Join-Path $output "SHA256SUMS.txt") -Encoding ASCII
+[IO.File]::WriteAllText((Join-Path $output "SHA256SUMS.txt"), ($checksums -join "`n") + "`n", [Text.ASCIIEncoding]::new())

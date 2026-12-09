@@ -49,14 +49,21 @@ impl MicProcessor {
             -55.0
         };
         self.gain = 10.0_f32.powf(gain_db / 20.0);
-        self.threshold = 10.0_f32.powf(gate_db / 20.0).powi(2);
+        let gate_enabled = gate_db > -80.0;
+        if gate_enabled != (self.threshold > 0.0) {
+            self.rms_squared = 0.0;
+            self.hold = 0;
+            self.gate = if gate_enabled { 0.0 } else { 1.0 };
+        }
+        self.threshold = if gate_enabled {
+            10.0_f32.powf(gate_db / 20.0).powi(2)
+        } else {
+            0.0
+        };
         if enabled != self.denoise.is_some() {
             self.denoise = enabled.then(DenoiseState::new);
             self.cursor = 0;
             self.clean.fill(0.0);
-            self.rms_squared = 0.0;
-            self.hold = 0;
-            self.gate = if enabled { 0.0 } else { 1.0 };
         }
     }
 
@@ -133,7 +140,7 @@ impl MicProcessor {
 
     fn finish(&mut self, sample: f32) -> i16 {
         let input = sample / 32768.0;
-        if self.denoise.is_some() {
+        if self.threshold > 0.0 {
             self.rms_squared += 0.004 * (input * input - self.rms_squared);
             let threshold = if self.hold > 0 {
                 self.threshold * 0.6
@@ -327,16 +334,16 @@ mod tests {
 
     #[test]
     fn gain_gate_and_limiting() {
-        let mut processor = MicProcessor::new(6.0, -45.0, false);
+        let mut processor = MicProcessor::new(6.0, -80.0, false);
         let mut quiet = [1000; 240];
         processor.process(&mut quiet);
         assert!((quiet[0] - 1981).abs() <= 1);
         assert!(quiet[239].abs() < quiet[0].abs());
-        processor.configure(24.0, -45.0, false);
+        processor.configure(24.0, -80.0, false);
         let mut loud = [15000; 240];
         processor.process(&mut loud);
         assert!(processor.peak_level() <= 1.0 && processor.peak_level() > 0.9);
-        let mut gated = MicProcessor::new(0.0, -40.0, true);
+        let mut gated = MicProcessor::new(0.0, -40.0, false);
         let mut noise = [10; 240];
         gated.process(&mut noise);
         assert_eq!(noise, [0; 240]);
@@ -355,6 +362,8 @@ mod tests {
             gated.finish(0.0);
         }
         assert!((0.35..0.39).contains(&gated.gate));
+        gated.configure(0.0, -80.0, false);
+        assert_eq!(gated.finish(10.0), 10);
     }
 
     #[test]

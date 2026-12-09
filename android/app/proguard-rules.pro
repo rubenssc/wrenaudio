@@ -12,3 +12,8 @@
     public static ** valueOf(java.lang.String);
     public static final <fields>;
 }
+-keep enum dev.wrenaudio.app.protocol.HandshakeFrameKind {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+    public static final <fields>;
+}

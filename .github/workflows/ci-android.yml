@@ -13,6 +13,13 @@ on:
       - "protocol/**"
       - ".github/workflows/ci-android.yml"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -33,6 +40,29 @@ jobs:
       - name: Run JVM unit tests
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug
+          ./gradlew testDebugUnitTest testReleaseUnitTest
+      - name: Build debug and release APKs
+        run: ./gradlew assembleDebug assembleRelease
+      - name: Verify release APK size and native alignment
+        shell: bash
+        run: |
+          apk="app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -f "$apk" ]]; then
+            apk="app/build/outputs/apk/release/app-release-unsigned.apk"
+          fi
+          size=$(stat -c %s "$apk")
+          if (( size > 7340032 )); then
+            echo "::error::Release APK is $size bytes (limit: 7340032)."
+            exit 1
+          fi
+          so="$RUNNER_TEMP/libwrenaudio_native.so"
+          unzip -p "$apk" lib/arm64-v8a/libwrenaudio_native.so > "$so"
+          readelf="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$readelf" -l -W "$so" | awk '
+            $1 == "LOAD" { loads++; if (tolower($NF) != "0x4000") bad = 1 }
+            END {
+              if (!loads || bad) {
+                print "::error::arm64-v8a/libwrenaudio_native.so must have LOAD segments aligned to 0x4000."
+                exit 1
+              }
+            }'

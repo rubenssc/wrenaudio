@@ -1,8 +1,4 @@
-use std::{
-    env, fs, io,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{env, fs, io, path::PathBuf, process::Command};
 
 fn newest_sdk_rc() -> Option<PathBuf> {
     let bin = PathBuf::from(env::var_os("ProgramFiles(x86)")?).join("Windows Kits/10/bin");
@@ -45,8 +41,34 @@ fn main() {
 
     println!("cargo:rerun-if-changed=assets/wrenaudio.rc");
     println!("cargo:rerun-if-changed=assets/wrenaudio.ico");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=../../Cargo.toml");
+    let package_var = |name| {
+        println!("cargo:rerun-if-env-changed={name}");
+        env::var(name).unwrap_or_else(|_| panic!("Cargo must set {name}"))
+    };
+    let version = package_var("CARGO_PKG_VERSION");
+    let [major, minor, patch] = [
+        "CARGO_PKG_VERSION_MAJOR",
+        "CARGO_PKG_VERSION_MINOR",
+        "CARGO_PKG_VERSION_PATCH",
+    ]
+    .map(|name| {
+        package_var(name)
+            .parse::<u16>()
+            .unwrap_or_else(|_| panic!("{name} must fit in a Windows version field"))
+    });
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo must set OUT_DIR"));
-    let resource = Path::new("assets/wrenaudio.rc");
+    let resource = out_dir.join("wrenaudio.rc");
+    let template = fs::read_to_string("assets/wrenaudio.rc").expect("could not read wrenaudio.rc");
+    fs::write(
+        &resource,
+        format!(
+            "#define WRENAUDIO_VERSION_NUM {major},{minor},{patch},0\n\
+             #define WRENAUDIO_VERSION_STR \"{version}\"\n{template}"
+        ),
+    )
+    .expect("could not write generated wrenaudio.rc");
 
     let output = match env::var("CARGO_CFG_TARGET_ENV").as_deref() {
         Ok("gnu") => {
@@ -54,7 +76,7 @@ fn main() {
             compile_resource(
                 Command::new("windres")
                     .args(["-I", "assets", "-O", "coff", "-i"])
-                    .arg(resource)
+                    .arg(&resource)
                     .arg("-o")
                     .arg(&output),
                 || PathBuf::from("x86_64-w64-mingw32-windres"),
@@ -67,7 +89,7 @@ fn main() {
                 Command::new("rc.exe")
                     .args(["/nologo", "/I", "assets", "/fo"])
                     .arg(&output)
-                    .arg(resource),
+                    .arg(&resource),
                 || newest_sdk_rc().expect("rc.exe not found on PATH or in the Windows 10 SDK"),
             );
             output

@@ -14,7 +14,7 @@ use windows::{
     core::{w, Interface, PCWSTR, PWSTR},
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
-        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Media::Audio::{
             eCapture, eConsole, eRender, AudioSessionStateActive, EDataFlow, ERole,
             Endpoints::{
@@ -130,7 +130,7 @@ impl HighResTimer {
     }
 
     pub fn wait(&self) -> bool {
-        unsafe { WaitForSingleObject(self.0 .0, 25) == WAIT_OBJECT_0 }
+        unsafe { WaitForSingleObject(self.0 .0, 25) != WAIT_FAILED }
     }
 }
 
@@ -366,7 +366,7 @@ fn render(
     let mut resampler = SincResampler::new(48_000, format.rate, 1)?;
     let mut pending = VecDeque::new();
     let prebuffer = (format.rate / 75) as usize;
-    let retained = (format.rate / 15) as usize;
+    let retained = ((format.rate / 15) as usize).max(capacity as usize + prebuffer);
     let rate = f64::from(format.rate);
     let target_samples = rate * 0.015;
     let mut smoothed = target_samples;
@@ -402,7 +402,7 @@ fn render(
             continue;
         }
         let ptr = unsafe { service.GetBuffer(count)? };
-        let available = if primed || pending.len() >= prebuffer {
+        let available = if primed || pending.len() >= prebuffer.max(count as usize) {
             pending.len().min(count as usize)
         } else {
             0
@@ -424,10 +424,20 @@ fn render(
         } else {
             let buffer = unsafe { slice::from_raw_parts_mut(ptr, count as usize * format.block) };
             let (audio, silence) = buffer.split_at_mut(available * format.block);
-            for (frame, sample) in audio
+            let fade = if available < count as usize {
+                available.min((format.rate / 500).max(1) as usize)
+            } else {
+                0
+            };
+            for (index, (frame, mut sample)) in audio
                 .chunks_exact_mut(format.block)
                 .zip(pending.drain(..available))
+                .enumerate()
             {
+                let remaining = available - index - 1;
+                if remaining < fade {
+                    sample *= remaining as f32 / fade as f32;
+                }
                 format.write(frame, sample);
             }
             silence.fill(0);
@@ -494,10 +504,25 @@ fn capture(
             } else {
                 let raw = unsafe { slice::from_raw_parts(ptr, count as usize * format.block) };
                 for frame in raw.chunks_exact(format.block) {
-                    samples.extend([
-                        format.read(frame, 0),
-                        format.read(frame, (format.channels > 1) as usize),
-                    ]);
+                    let mut left = format.read(frame, 0);
+                    let mut right = format.read(frame, usize::from(format.channels > 1));
+                    if format.channels > 2 {
+                        let weight = std::f32::consts::FRAC_1_SQRT_2;
+                        let center = format.read(frame, 2) * weight;
+                        left += center;
+                        right += center;
+                        for channel in 3..usize::from(format.channels) {
+                            let sample = format.read(frame, channel) * weight;
+                            if channel % 2 == 1 {
+                                left += sample;
+                            } else {
+                                right += sample;
+                            }
+                        }
+                        left = left.clamp(-1.0, 1.0);
+                        right = right.clamp(-1.0, 1.0);
+                    }
+                    samples.extend([left, right]);
                 }
             }
             unsafe { service.ReleaseBuffer(count)? };
@@ -559,8 +584,13 @@ fn launch(
 fn any_active(manager: &IAudioSessionManager2) -> Result<bool, AudioError> {
     let sessions = unsafe { manager.GetSessionEnumerator()? };
     for i in 0..unsafe { sessions.GetCount()? } {
-        let session = unsafe { sessions.GetSession(i)? };
-        if unsafe { session.GetState()? } != AudioSessionStateActive {
+        let Ok(session) = (unsafe { sessions.GetSession(i) }) else {
+            continue;
+        };
+        let Ok(state) = (unsafe { session.GetState() }) else {
+            continue;
+        };
+        if state != AudioSessionStateActive {
             continue;
         }
         if let Ok(details) = session.cast::<IAudioSessionControl2>() {
@@ -820,8 +850,15 @@ impl AudioBackend for WasapiBackend {
                 .and_then(|dev| unsafe { dev.GetId() }.ok())
                 .and_then(|pw| read_wide(pw).ok());
             for index in 0..unsafe { devices.GetCount()? } {
-                let endpoint = unsafe { devices.Item(index)? };
-                let id = read_wide(unsafe { endpoint.GetId()? })?;
+                let Ok(endpoint) = (unsafe { devices.Item(index) }) else {
+                    continue;
+                };
+                let Ok(raw_id) = (unsafe { endpoint.GetId() }) else {
+                    continue;
+                };
+                let Ok(id) = read_wide(raw_id) else {
+                    continue;
+                };
                 let name = (|| -> Result<String, AudioError> {
                     let store = unsafe { endpoint.OpenPropertyStore(STGM_READ)? };
                     let value = unsafe { store.GetValue(&PKEY_Device_FriendlyName)? };

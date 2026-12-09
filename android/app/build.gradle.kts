@@ -23,6 +23,18 @@ val releaseStoreFile = releaseSigningValue("WRENAUDIO_KEYSTORE_PATH", "storeFile
 val releaseStorePassword = releaseSigningValue("WRENAUDIO_KEYSTORE_PASSWORD", "storePassword")
 val releaseKeyAlias = releaseSigningValue("WRENAUDIO_KEY_ALIAS", "keyAlias")
 val releaseKeyPassword = releaseSigningValue("WRENAUDIO_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+    .any { it != null }
+if (hasReleaseSigning) {
+    if (releaseStoreFile == null || releaseStorePassword == null ||
+        releaseKeyAlias == null || releaseKeyPassword == null
+    ) {
+        throw GradleException("Release signing requires storeFile, storePassword, keyAlias, and keyPassword.")
+    }
+    if (releaseStoreFile?.isFile != true) {
+        throw GradleException("Release signing storeFile must point to an existing keystore file.")
+    }
+}
 
 android {
     ndkVersion = "27.2.12479018"
@@ -61,14 +73,15 @@ android {
 
     packaging {
         resources {
+            excludes.removeAll(setOf("/META-INF/LICENSE", "/META-INF/LICENSE.txt",
+                "/META-INF/NOTICE", "/META-INF/NOTICE.txt"))
+            merges += setOf("META-INF/LICENSE*", "META-INF/NOTICE*")
             excludes += setOf(
                 "org/bouncycastle/pqc/**",
                 "org/bouncycastle/x509/**",
                 "META-INF/services/java.security.Provider",
                 "META-INF/versions/**",
                 "META-INF/*.version",
-                "META-INF/LICENSE*",
-                "META-INF/NOTICE*",
                 "DebugProbesKt.bin",
                 "kotlin-tooling-metadata.json",
                 "kotlin/**.kotlin_builtins",
@@ -81,9 +94,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    if (releaseStoreFile?.isFile == true && releaseStorePassword != null &&
-        releaseKeyAlias != null && releaseKeyPassword != null
-    ) {
+    if (hasReleaseSigning) {
         signingConfigs.create("release") {
             storeFile = releaseStoreFile
             storePassword = releaseStorePassword

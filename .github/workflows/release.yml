@@ -6,49 +6,97 @@ name: Release
   workflow_dispatch:
     inputs:
       version:
-        description: "Release artifact version (defaults to 0.1.0 on branches)"
+        description: "Release artifact version (defaults to the Cargo workspace version on branches)"
         required: false
         type: string
 
 permissions:
-  contents: write
-
-env:
-  RELEASE_VERSION: ${{ (github.ref_type == 'tag' && github.ref_name) || inputs.version || '0.1.0' }}
+  contents: read
 
 jobs:
-  windows-release:
-    runs-on: windows-latest
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve release version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ (github.ref_type == 'tag' && github.ref_name) || inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import tomllib
+
+          requested = os.environ["REQUESTED_VERSION"]
+          if requested:
+              version = requested.removeprefix("v")
+          else:
+              with open("windows/Cargo.toml", "rb") as manifest:
+                  version = tomllib.load(manifest)["workspace"]["package"]["version"]
+          identifier = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
+          if not re.fullmatch(rf"[0-9]+\.[0-9]+\.[0-9]+(?:-{identifier})?(?:\+{identifier})?", version):
+              raise SystemExit("Expected a version such as 0.1.0 or v0.1.0.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"version={version}", file=output)
+          PY
+
+  windows-release:
+    runs-on: windows-latest
+    needs: resolve-version
+    env:
+      VERSION: ${{ needs.resolve-version.outputs.version }}
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Cargo workspace version
+        shell: pwsh
+        run: |
+          $manifest = Get-Content -LiteralPath "windows/Cargo.toml" -Raw
+          $workspacePackage = [regex]::Match($manifest, '(?ms)^[ \t]*\[workspace\.package\][ \t]*(?:#[^\r\n]*)?\r?\n(?<body>.*?)(?=^[ \t]*\[|\z)')
+          $version = [regex]::Match($workspacePackage.Groups['body'].Value, '(?m)^[ \t]*version[ \t]*=[ \t]*"([^"]+)"')
+          if (-not $version.Success -or $version.Groups[1].Value -cne $env:VERSION) {
+            throw "Release version $env:VERSION does not match workspace.package.version in windows/Cargo.toml."
+          }
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows -> target
-      - name: Resolve release version
-        shell: pwsh
-        run: |
-          $version = $env:RELEASE_VERSION -creplace '^v', ''
-          if ($version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z]+(?:[.+-][0-9A-Za-z]+)*)?\z') {
-            throw "Expected a version such as 0.1.0 or v0.1.0."
-          }
-          "VERSION=$version" >> $env:GITHUB_ENV
       - name: Check formatting
         working-directory: windows
         run: cargo fmt --all -- --check
       - name: Run Clippy
         working-directory: windows
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Run tests
         working-directory: windows
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Build release binary
         working-directory: windows
-        run: cargo build --release --bin wrenaudio
+        run: cargo build --locked --release --bin wrenaudio
+      - name: Verify Windows binary size and imports
+        working-directory: windows
+        shell: pwsh
+        run: |
+          $binary = Get-Item -LiteralPath "target\release\wrenaudio.exe"
+          if ($binary.Length -gt 12582912) {
+            throw "wrenaudio.exe is $($binary.Length) bytes (limit: 12582912)."
+          }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0 -or -not $dumpbin) { throw "Could not find dumpbin.exe." }
+          $imports = & $dumpbin /dependents $binary.FullName
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed to inspect wrenaudio.exe." }
+          $imports | Write-Output
+          if ($imports -match '^\s*VCRUNTIME140\.dll\s*$') {
+            throw "wrenaudio.exe imports VCRUNTIME140.dll."
+          }
       - name: Validate SignPath configuration
-        if: vars.SIGNPATH_ENABLED == 'true'
+        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -63,7 +111,7 @@ jobs:
             exit 1
           }
       - name: Upload unsigned Windows binary for SignPath
-        if: vars.SIGNPATH_ENABLED == 'true'
+        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
         id: upload-unsigned-binary
         uses: actions/upload-artifact@v4
         with:
@@ -72,7 +120,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Sign Windows binary via SignPath
-        if: vars.SIGNPATH_ENABLED == 'true'
+        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -84,11 +132,14 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: signed-binary
       - name: Verify signed Windows binary
-        if: vars.SIGNPATH_ENABLED == 'true'
+        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
           $signed = Get-ChildItem -Path "signed-binary" -Filter "wrenaudio.exe" -Recurse -File | Select-Object -First 1
           if (-not $signed) { throw "SignPath output did not contain wrenaudio.exe." }
+          if ($signed.Length -gt 12582912) {
+            throw "Signed wrenaudio.exe is $($signed.Length) bytes (limit: 12582912)."
+          }
           Copy-Item -Force $signed.FullName "windows\target\release\wrenaudio.exe"
           $sig = Get-AuthenticodeSignature -FilePath "windows\target\release\wrenaudio.exe"
           if ($sig.Status -ne 'Valid') {
@@ -116,7 +167,7 @@ jobs:
             throw "Inno Setup did not produce the expected installer."
           }
       - name: Upload unsigned Windows installer for SignPath
-        if: vars.SIGNPATH_ENABLED == 'true'
+        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
         id: upload-unsigned-installer
         uses: actions/upload-artifact@v4
         with:
@@ -125,7 +176,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Sign Windows installer via SignPath
-        if: vars.SIGNPATH_ENABLED == 'true'
+        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -137,7 +188,7 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: signed-installer
       - name: Verify signed Windows installer
-        if: vars.SIGNPATH_ENABLED == 'true'
+        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
           $installerName = "WrenAudio-Setup-$env:VERSION-x64.exe"
@@ -159,34 +210,50 @@ jobs:
 
   android-release:
     runs-on: ubuntu-latest
+    needs: resolve-version
+    env:
+      VERSION: ${{ needs.resolve-version.outputs.version }}
     defaults:
       run:
         shell: bash
         working-directory: android
     steps:
       - uses: actions/checkout@v4
-      - name: Resolve release version
+      - name: Verify Android version and changelog
         run: |
-          version="${RELEASE_VERSION#v}"
-          version_pattern='^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z]+([.+-][0-9A-Za-z]+)*)?$'
-          if [[ ! "$version" =~ $version_pattern ]]; then
-            echo "Expected a version such as 0.1.0 or v0.1.0." >&2
+          version_name=$(sed -nE 's/^[[:blank:]]*versionName[[:blank:]]*=[[:blank:]]*"([^"]+)".*/\1/p' app/build.gradle.kts)
+          if [[ "$VERSION" != "$version_name" ]]; then
+            echo "::error::Release version $VERSION does not match versionName in android/app/build.gradle.kts."
             exit 1
           fi
-          printf 'VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF_TYPE" == tag ]] && ! awk -v heading="## [$VERSION]" '
+            $0 == heading || index($0, heading " ") == 1 { found = 1 }
+            END { exit !found }
+          ' ../CHANGELOG.md; then
+            echo "::error::CHANGELOG.md is missing the ## [$VERSION] section."
+            exit 1
+          fi
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
       - name: Install Android SDK, NDK, CMake and build tools
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          packages=()
+          [[ -f "$ANDROID_HOME/platforms/android-35/android.jar" ]] || packages+=("platforms;android-35")
+          [[ -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]] || packages+=("build-tools;35.0.0")
+          [[ -f "$ANDROID_HOME/ndk/27.2.12479018/source.properties" ]] || packages+=("ndk;27.2.12479018")
+          [[ -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]] || packages+=("cmake;3.22.1")
+          if (( ${#packages[@]} )); then
+            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            yes | "$sdkmanager" --licenses >/dev/null || true
+            "$sdkmanager" "${packages[@]}"
+          fi
       - uses: gradle/actions/setup-gradle@v4
       - name: Run JVM unit tests
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest
+          ./gradlew testDebugUnitTest testReleaseUnitTest
       - name: Build and verify signed APK
         env:
           WRENAUDIO_KEYSTORE_BASE64: ${{ secrets.WRENAUDIO_KEYSTORE_BASE64 }}
@@ -206,7 +273,23 @@ jobs:
           unset WRENAUDIO_KEYSTORE_BASE64
           ./gradlew assembleRelease
           apk="app/build/outputs/apk/release/app-release.apk"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --min-sdk-version 29 "$apk"
+          size=$(stat -c %s "$apk")
+          if (( size > 7340032 )); then
+            echo "::error::Release APK is $size bytes (limit: 7340032)."
+            exit 1
+          fi
+          so="$RUNNER_TEMP/libwrenaudio_native.so"
+          unzip -p "$apk" lib/arm64-v8a/libwrenaudio_native.so > "$so"
+          readelf="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$readelf" -l -W "$so" | awk '
+            $1 == "LOAD" { loads++; if (tolower($NF) != "0x4000") bad = 1 }
+            END {
+              if (!loads || bad) {
+                print "::error::arm64-v8a/libwrenaudio_native.so must have LOAD segments aligned to 0x4000."
+                exit 1
+              }
+            }'
           mkdir -p "../dist/v$VERSION"
           cp "$apk" "../dist/v$VERSION/wrenaudio-$VERSION-android.apk"
       - uses: actions/upload-artifact@v4
@@ -214,11 +297,24 @@ jobs:
           name: android-release
           path: dist/v${{ env.VERSION }}/wrenaudio-${{ env.VERSION }}-android.apk
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-proguard-mapping
+          path: android/app/build/outputs/mapping/release/mapping.txt
+          retention-days: 90
+          if-no-files-found: error
 
   publish-release:
     runs-on: ubuntu-latest
-    needs: [windows-release, android-release]
+    needs: [resolve-version, windows-release, android-release]
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: "*-release"
@@ -226,14 +322,42 @@ jobs:
           merge-multiple: true
       - name: Generate SHA-256 checksums
         working-directory: release-assets
-        run: sha256sum -- *.zip *.exe *.apk > SHA256SUMS.txt
+        run: |
+          sha256sum -- "wrenaudio-$VERSION-windows-x64-portable.zip" "WrenAudio-Setup-$VERSION-x64.exe" "wrenaudio-$VERSION-android.apk" > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: release-checksums
           path: release-assets/SHA256SUMS.txt
           if-no-files-found: error
+      - name: Extract release notes from changelog
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          changelog = Path("CHANGELOG.md")
+          text = changelog.read_text(encoding="utf-8") if changelog.is_file() else ""
+          header = re.search(rf"^## \[{re.escape(version)}\](?:[ \t]+[^\n]*)?$", text, re.M)
+          notes = ""
+          if header:
+              notes = re.split(r"^(?:## |\[[^\]\n]+\]:)", text[header.end():], maxsplit=1, flags=re.M)[0].strip()
+          Path("release-notes.md").write_text(
+              (notes or f"See CHANGELOG.md for changes in WrenAudio v{version}.") + "\n",
+              encoding="utf-8",
+          )
+          PY
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
-          files: release-assets/*
+          files: |
+            release-assets/wrenaudio-${{ env.VERSION }}-windows-x64-portable.zip
+            release-assets/WrenAudio-Setup-${{ env.VERSION }}-x64.exe
+            release-assets/wrenaudio-${{ env.VERSION }}-android.apk
+            release-assets/SHA256SUMS.txt
+          body_path: release-notes.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
           generate_release_notes: true

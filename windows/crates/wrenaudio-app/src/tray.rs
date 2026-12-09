@@ -22,17 +22,17 @@ impl TrayState {
         if !matches!(s.connection, ConnectionStatus::Connected { .. }) {
             return Self::Offline;
         }
-        match (s.mic_active, s.speaker_active) {
+        let mic_muted = s.phone_privacy_muted || s.config.mic_override == OverrideMode::Muted;
+        let speaker_muted =
+            s.phone_privacy_muted || s.config.speaker_override == OverrideMode::Muted;
+        match (
+            s.mic_active && !mic_muted,
+            s.speaker_active && !speaker_muted,
+        ) {
             (true, true) => Self::Duplex,
             (true, false) => Self::Mic,
             (false, true) => Self::Speaker,
-            (false, false)
-                if s.phone_privacy_muted
-                    || s.config.mic_override == OverrideMode::Muted
-                    || s.config.speaker_override == OverrideMode::Muted =>
-            {
-                Self::Muted
-            }
+            (false, false) if mic_muted || speaker_muted => Self::Muted,
             _ => Self::Standby,
         }
     }

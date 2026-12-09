@@ -4,7 +4,7 @@
 
 1. **Zero-Resource Standby:** Neither Windows nor Android keeps audio engines, codecs, or high-power Wi-Fi locks running while idle.
 2. **Wake-on-Demand Automation:** Windows automatically detects application audio activity on the virtual Microphone and Speaker endpoints and signals the phone over an idle encrypted TCP control socket.
-3. **Real-Time Glitch-Free Audio:** Lock-free ring buffers (`ringbuf` in Rust, C++20 wait-free SPSC in Android NDK), event-driven WASAPI (`IAudioClient3`), and Google Oboe/AAudio prevent GC pauses and mutex stalls on audio callbacks.
+3. **Real-Time Glitch-Free Audio:** Bounded Rust channels (`crossbeam-channel`), C++20 wait-free SPSC ring buffers in the Android NDK, event-driven WASAPI (`IAudioClient3`), and Google Oboe/AAudio prevent GC pauses and mutex stalls on audio callbacks.
 4. **Clean Abstraction Boundaries:** Windows audio I/O sits behind an `AudioBackend` trait so a future custom signed WDK SysVAD driver can drop in without altering networking, codecs, or UI.
 
 ## Windows Audio & Activity Pipeline (`windows/`)

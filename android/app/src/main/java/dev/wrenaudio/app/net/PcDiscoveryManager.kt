@@ -3,26 +3,30 @@ package dev.wrenaudio.app.net
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.net.Inet4Address
 import kotlin.coroutines.resume
 
 class PcDiscoveryManager(context: Context) {
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val main = Handler(Looper.getMainLooper())
 
-    data class Endpoint(val name: String, val host: String, val port: Int, val attributes: Map<String, ByteArray>)
+    data class DiscoveredPc(val name: String, val host: String, val port: Int, val id: String? = null)
 
     @Suppress("DEPRECATION")
-    suspend fun discover(matches: (Endpoint) -> Boolean = { true }): Endpoint? =
+    suspend fun discover(): List<DiscoveredPc> =
         suspendCancellableCoroutine { result ->
             val scan = object : NsdManager.DiscoveryListener {
                 private val pending = ArrayDeque<NsdServiceInfo>()
+                private val endpoints = linkedMapOf<NsdServiceInfo, DiscoveredPc>()
                 private var resolving = false
                 private var started = false
                 private var finished = false
-                private val timeout = Runnable { finish(null) }
+                private val timeout = Runnable { finish() }
+                private var resolver: NsdManager.ResolveListener? = null
 
                 fun start() {
                     if (!result.isActive) return
@@ -31,17 +35,20 @@ class PcDiscoveryManager(context: Context) {
                         started = true
                         main.postDelayed(timeout, 5_000)
                     } catch (_: RuntimeException) {
-                        finish(null)
+                        finish()
                     }
                 }
 
-                fun finish(endpoint: Endpoint?) {
+                fun finish() {
                     if (finished) return
                     finished = true
                     pending.clear()
                     main.removeCallbacks(timeout)
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        resolver?.let { runCatching { nsd.stopServiceResolution(it) } }
+                    }
                     if (started) runCatching { nsd.stopServiceDiscovery(this) }
-                    if (result.isActive) result.resume(endpoint)
+                    if (result.isActive) result.resume(endpoints.values.distinct())
                 }
 
                 private fun resolveNext() {
@@ -49,10 +56,11 @@ class PcDiscoveryManager(context: Context) {
                     val service = pending.removeFirstOrNull() ?: return
                     resolving = true
                     try {
-                        nsd.resolveService(service, object : NsdManager.ResolveListener {
+                        val listener = object : NsdManager.ResolveListener {
                             override fun onResolveFailed(info: NsdServiceInfo, error: Int) {
                                 main.post {
                                     resolving = false
+                                    resolver = null
                                     resolveNext()
                                 }
                             }
@@ -60,18 +68,31 @@ class PcDiscoveryManager(context: Context) {
                             override fun onServiceResolved(info: NsdServiceInfo) {
                                 main.post {
                                     resolving = false
+                                    resolver = null
                                     if (!finished) {
-                                        val endpoint = info.host?.hostAddress?.let {
-                                            Endpoint(info.serviceName, it, info.port, info.attributes)
+                                        val addresses = if (Build.VERSION.SDK_INT >= 34) {
+                                            info.hostAddresses
+                                        } else listOfNotNull(info.host)
+                                        val preferred = addresses.firstOrNull { it is Inet4Address && !it.isLinkLocalAddress }
+                                            ?: addresses.firstOrNull { !it.isLinkLocalAddress }
+                                            ?: addresses.firstOrNull { it is Inet4Address }
+                                            ?: addresses.firstOrNull()
+                                        preferred?.hostAddress?.let { host ->
+                                            val name = info.attributes["name"]?.decodeToString()?.takeIf(String::isNotBlank)
+                                            val id = info.attributes["id"]?.decodeToString()?.trim()?.takeIf(String::isNotEmpty)
+                                            endpoints[service] = DiscoveredPc(name ?: info.serviceName, host, info.port, id)
                                         }
-                                        if (endpoint != null && matches(endpoint)) finish(endpoint)
-                                        else resolveNext()
+                                        resolveNext()
                                     }
                                 }
                             }
-                        })
+                        }
+                        nsd.resolveService(service, listener)
+                        resolver = listener
                     } catch (_: RuntimeException) {
                         resolving = false
+                        resolver = null
+                        main.post { resolveNext() }
                     }
                 }
 
@@ -85,15 +106,18 @@ class PcDiscoveryManager(context: Context) {
                 }
 
                 override fun onServiceLost(info: NsdServiceInfo) {
-                    main.post { pending.removeAll { it.serviceName == info.serviceName } }
+                    main.post {
+                        pending.removeAll { it.serviceName == info.serviceName }
+                        endpoints.keys.removeAll { it.serviceName == info.serviceName }
+                    }
                 }
 
                 override fun onDiscoveryStarted(type: String) = Unit
-                override fun onStartDiscoveryFailed(type: String, error: Int) { main.post { finish(null) } }
-                override fun onDiscoveryStopped(type: String) { main.post { finish(null) } }
+                override fun onStartDiscoveryFailed(type: String, error: Int) { main.post { finish() } }
+                override fun onDiscoveryStopped(type: String) { main.post { finish() } }
                 override fun onStopDiscoveryFailed(type: String, error: Int) = Unit
             }
-            result.invokeOnCancellation { main.post { scan.finish(null) } }
+            result.invokeOnCancellation { main.post { scan.finish() } }
             main.post { scan.start() }
         }
 }

@@ -40,7 +40,7 @@ Between calls, WrenAudio keeps only a small encrypted control connection open an
 
 - A desktop PC with no microphone, or a laptop mic that sounds worse than your phone
 - Voice chat in Discord or in-game while gaming
-- Video calls in Zoom, Teams, Google Meet, or Skype
+- Video calls in Zoom, Teams, or Google Meet
 - Streaming and recording in OBS Studio
 - Listening to PC audio on your phone, or on wired or Bluetooth headphones connected to it
 - Two-way calls with the phone acting as both mic and speaker, with hardware echo cancellation
@@ -198,7 +198,7 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 | `windows/` | Rust workspace: `wrenaudio-protocol`, `wrenaudio-audio`, `wrenaudio-net`, `wrenaudio-app` |
 | `android/` | Kotlin and Jetpack Compose app (`dev.wrenaudio.app`) with a C++20 Oboe/`libopus` JNI engine |
 | `protocol/` | RFC-verified crypto and framing test vectors shared by both platforms (`test_vectors.json`) |
-| `docs/` | [Architecture](docs/ARCHITECTURE.md), [wire protocol](docs/PROTOCOL.md), [virtual cable guide](docs/WINDOWS_VIRTUAL_CABLE.md), and [release runbook](docs/RELEASING.md) |
+| `docs/` | [Architecture](docs/ARCHITECTURE.md), [wire protocol](docs/PROTOCOL.md), [virtual cable guide](docs/WINDOWS_VIRTUAL_CABLE.md), [release runbook](docs/RELEASING.md), and [code signing policy](docs/CODE_SIGNING_POLICY.md) |
 | `packaging/` | Inno Setup 6 installer script (`packaging/windows/wrenaudio.iss`) |
 | `scripts/` | Local release packaging script (`scripts/build-release.ps1`) |
 | `design-system/` | UI guides for [Windows](design-system/wrenaudio/MASTER.md) and [Android](design-system/wrenaudio/ANDROID.md) |

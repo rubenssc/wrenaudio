@@ -41,7 +41,7 @@ keyPassword=<key-password>
 
 `.github/workflows/release.yml` supports automated 2-stage Authenticode signing via [SignPath Foundation](https://signpath.org/) (signs `wrenaudio.exe` first, packages the portable ZIP and Inno Setup installer, then signs `WrenAudio-Setup-<version>-x64.exe` and verifies both signatures with `Get-AuthenticodeSignature`).
 
-Signing stays off until `SIGNPATH_ENABLED` is set to `true`, so unsigned releases continue to work while the SignPath Foundation application is pending.
+Signing runs only on `v*` tags and only when `SIGNPATH_ENABLED` is set to `true`, so unsigned releases continue to work while the SignPath Foundation application is pending.
 
 ### SignPath project setup (after approval)
 
@@ -83,17 +83,18 @@ Signing stays off until `SIGNPATH_ENABLED` is set to `true`, so unsigned release
 
 ## 4. Cutting a GitHub Release
 
-1. Update version numbers if bumping past `0.1.0`:
-   - `windows/Cargo.toml` (`workspace.package.version`)
-   - `windows/crates/wrenaudio-app/assets/wrenaudio.rc` (`FILEVERSION`, `PRODUCTVERSION`, `FileVersion`, `ProductVersion`)
-   - `android/app/build.gradle.kts` (`versionCode`, `versionName`)
-   - `CHANGELOG.md`
-2. Commit the version bump on `main`, then create and push an annotated tag:
+1. Prepare the version bump:
+   - Update `workspace.package.version` in `windows/Cargo.toml`. The build generates the versioned `wrenaudio.rc` from this Cargo version; do not edit resource version fields by hand.
+   - Refresh `windows/Cargo.lock` with `cargo check --workspace` from `windows/` and include it in the version bump.
+   - Increment `versionCode` and set `versionName` to the same release version in `android/app/build.gradle.kts`.
+   - Add a `## [<version>]` section to `CHANGELOG.md` and update its comparison links.
+2. Build the signed, R8-minified Android release APK and smoke-test it on a physical device: install or upgrade, pair with Windows, and verify microphone, speaker, and reconnect behavior.
+3. Commit the version bump on `main`, then create and push only the annotated release tag (replace `<version>` with the actual version):
    ```powershell
-   git tag -a v0.1.0 -m "WrenAudio v0.1.0"
-   git push origin main --tags
+   git tag -a v<version> -m "WrenAudio v<version>"
+   git push origin main v<version>
    ```
-3. `.github/workflows/release.yml` automatically runs tests, builds and verifies the artifacts, generates `SHA256SUMS.txt`, and publishes the GitHub Release with:
+4. `.github/workflows/release.yml` automatically runs tests, builds and verifies the artifacts, generates `SHA256SUMS.txt`, and publishes the GitHub Release with:
    - `WrenAudio-Setup-<version>-x64.exe` (Inno Setup 6 Windows installer)
    - `wrenaudio-<version>-windows-x64-portable.zip` (portable Windows binary)
    - `wrenaudio-<version>-android.apk` (signed Android release APK)
@@ -104,7 +105,7 @@ Signing stays off until `SIGNPATH_ENABLED` is set to `true`, so unsigned release
 Run the local packager from the repository root to produce the same release bundle under `dist/v<version>/`:
 
 ```powershell
-.\scripts\build-release.ps1 -Version 0.1.0
+.\scripts\build-release.ps1
 ```
 
-Pass `-SkipBuild` to package already-built Windows and Android release artifacts without rebuilding. Installing Inno Setup 6 locally enables `WrenAudio-Setup-<version>-x64.exe` generation in addition to the portable zip and signed APK.
+The packager defaults to the Cargo workspace version and checks it against Android's `versionName`. Pass `-SkipTests` to build without rerunning tests, or `-SkipBuild` to package already-built Windows and Android release artifacts. Installing Inno Setup 6 locally enables `WrenAudio-Setup-<version>-x64.exe` generation in addition to the portable zip and signed APK.

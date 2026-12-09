@@ -14,6 +14,7 @@ import dev.wrenaudio.app.service.AudioProfile
 class AudioRoutingController(context: Context, private val onRouteChanged: () -> Unit) : AutoCloseable {
     private val audio = context.getSystemService(AudioManager::class.java)
     private var profile = AudioProfile.Idle
+    private var ownsCommunicationMode = false
     private val callback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = routesChanged()
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = routesChanged()
@@ -29,8 +30,11 @@ class AudioRoutingController(context: Context, private val onRouteChanged: () ->
         val previous = profile
         profile = next
         if (next == AudioProfile.FullDuplexAec) {
-            audio.mode = AudioManager.MODE_IN_COMMUNICATION
-            selectCommunicationDevice()
+            if (audio.mode == AudioManager.MODE_NORMAL) {
+                audio.mode = AudioManager.MODE_IN_COMMUNICATION
+                ownsCommunicationMode = true
+            }
+            if (ownsCommunicationMode) selectCommunicationDevice()
         } else {
             resetCommunicationRoute()
         }
@@ -59,19 +63,27 @@ class AudioRoutingController(context: Context, private val onRouteChanged: () ->
 
     private fun routesChanged() {
         synchronized(this) {
-            if (profile == AudioProfile.FullDuplexAec) selectCommunicationDevice()
+            if (profile == AudioProfile.FullDuplexAec && ownsCommunicationMode) selectCommunicationDevice()
         }
         onRouteChanged()
     }
 
     private fun selectCommunicationDevice() {
         if (Build.VERSION.SDK_INT >= 31) {
-            val devices = audio.availableCommunicationDevices
-            val selected = devices.firstOrNull { it.isWired() }
-                ?: devices.firstOrNull { it.isBluetooth() }
-                ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
-            if (selected != null) audio.setCommunicationDevice(selected)
+            val devices = audio.availableCommunicationDevices.groupBy {
+                when {
+                    it.isWired() -> 0
+                    it.isBluetooth() && it.type != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> 1
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> 2
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> 3
+                    else -> 4
+                }
+            }
+            for (priority in 0..3) {
+                for (dev in devices[priority].orEmpty()) {
+                    if (runCatching { audio.setCommunicationDevice(dev) }.getOrDefault(false)) return
+                }
+            }
         } else {
             val devices = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             val sco = devices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO } &&
@@ -83,15 +95,15 @@ class AudioRoutingController(context: Context, private val onRouteChanged: () ->
     }
 
     private fun resetCommunicationRoute() {
-        if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) {
-            if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
-            else {
-                if (audio.isBluetoothScoOn) audio.stopBluetoothSco()
-                audio.isBluetoothScoOn = false
-                audio.isSpeakerphoneOn = false
-            }
-            audio.mode = AudioManager.MODE_NORMAL
+        if (!ownsCommunicationMode) return
+        ownsCommunicationMode = false
+        if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
+        else {
+            if (audio.isBluetoothScoOn) audio.stopBluetoothSco()
+            audio.isBluetoothScoOn = false
+            audio.isSpeakerphoneOn = false
         }
+        audio.mode = AudioManager.MODE_NORMAL
     }
 
     override fun close() {
@@ -104,7 +116,7 @@ class AudioRoutingController(context: Context, private val onRouteChanged: () ->
 
     private companion object {
         val wiredTypes = setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_USB_HEADSET)
+            AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE)
         val bluetoothTypes = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
             AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_HEARING_AID)
     }

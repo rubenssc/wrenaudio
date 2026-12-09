@@ -1,5 +1,12 @@
 # Security Policy
 
+## Supported Versions
+
+| Version | Security updates |
+| --- | --- |
+| 0.1.0 (latest release) | Supported |
+| Older builds | Not supported |
+
 ## Security Model
 
 WrenAudio allows a paired Windows PC to remotely wake an Android phone's microphone and speaker over Wi-Fi LAN or VPN (such as Tailscale). Security and privacy are enforced at every layer:
@@ -12,3 +19,7 @@ WrenAudio allows a paired Windows PC to remotely wake an Android phone's microph
 ## Reporting a Vulnerability
 
 Please **do not** open a public GitHub issue for security vulnerabilities. Report vulnerabilities privately via GitHub Security Advisories at `https://github.com/rubenssc/wrenaudio/security/advisories/new`.
+
+## Verifying Release Downloads
+
+Download `SHA256SUMS.txt` from the same official GitHub release as your artifact. Compare its entry against the hash from `Get-FileHash -Algorithm SHA256 <file>` (PowerShell) or `sha256sum <file>`. Do not install the artifact if the hashes differ.

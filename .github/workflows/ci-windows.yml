@@ -5,16 +5,26 @@ on:
     branches: [main]
     paths:
       - "windows/**"
+      - "packaging/windows/**"
       - "protocol/**"
       - ".github/workflows/ci-windows.yml"
   pull_request:
     paths:
       - "windows/**"
+      - "packaging/windows/**"
       - "protocol/**"
       - ".github/workflows/ci-windows.yml"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   CARGO_TERM_COLOR: always
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
 
 jobs:
   build-and-test:
@@ -33,8 +43,38 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Run tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Build release binary
-        run: cargo build --release --bin wrenaudio
+        run: cargo build --locked --release --bin wrenaudio
+      - name: Verify Windows binary size and imports
+        shell: pwsh
+        run: |
+          $binary = Get-Item -LiteralPath "target\release\wrenaudio.exe"
+          if ($binary.Length -gt 12582912) {
+            throw "wrenaudio.exe is $($binary.Length) bytes (limit: 12582912)."
+          }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0 -or -not $dumpbin) { throw "Could not find dumpbin.exe." }
+          $imports = & $dumpbin /dependents $binary.FullName
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed to inspect wrenaudio.exe." }
+          $imports | Write-Output
+          if ($imports -match '^\s*VCRUNTIME140\.dll\s*$') {
+            throw "wrenaudio.exe imports VCRUNTIME140.dll."
+          }
+      - name: Smoke-test Inno Setup installer compilation
+        working-directory: .
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
+              choco install innosetup --yes --no-progress
+              if ($LASTEXITCODE -ne 0) { throw "Inno Setup 6 installation failed." }
+            }
+          }
+          & $iscc "packaging\windows\wrenaudio.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }

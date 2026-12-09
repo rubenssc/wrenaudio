@@ -11,6 +11,8 @@ Only official WrenAudio Windows release artifacts built from tagged commits in t
 - `wrenaudio.exe` (included in `wrenaudio-<version>-windows-x64-portable.zip` and bundled inside the installer)
 - `WrenAudio-Setup-<version>-x64.exe` (Inno Setup 6 per-user Windows installer)
 
+The post-compile two-stage flow does not separately sign Inno Setup's embedded uninstaller (`unins000.exe`).
+
 All binaries are compiled transparently from public source code on GitHub-hosted `windows-latest` runners via `.github/workflows/release.yml`. Private signing keys are never exported or stored in the repository or CI secrets.
 
 ## Team Roles and Security Controls

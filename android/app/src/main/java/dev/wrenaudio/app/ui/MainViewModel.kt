@@ -17,6 +17,7 @@ import dev.wrenaudio.app.data.PairedPcStore
 import dev.wrenaudio.app.data.PreferencesStore
 import dev.wrenaudio.app.protocol.CodecPreset
 import dev.wrenaudio.app.service.ConnectionPhase
+import dev.wrenaudio.app.service.HandshakeRejectedException
 import dev.wrenaudio.app.service.PairingClient
 import dev.wrenaudio.app.service.StandbyService
 import dev.wrenaudio.app.service.StandbySnapshot
@@ -73,7 +74,7 @@ sealed interface UiEvent {
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val pcs = PairedPcStore(application)
     private val preferences = PreferencesStore(application)
-    private val pairing = PairingClient(pcs)
+    private val pairing = PairingClient(application, pcs)
     private val storeDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val eventsChannel = Channel<UiEvent>(Channel.BUFFERED)
     val events = eventsChannel.receiveAsFlow()
@@ -208,6 +209,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 eventsChannel.trySend(UiEvent.Snackbar("Paired with ${pc.name}"))
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: HandshakeRejectedException) {
+                pairingError(e.message ?: "Pairing was rejected by the PC.")
             } catch (_: Exception) {
                 pairingError("Pairing failed. Check the address and PIN, or scan a fresh QR code.")
             }
@@ -226,9 +229,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val reordered = ordered.toMutableList()
             val pc = reordered.removeAt(index)
             reordered.add(index - 1, pc)
-            reordered.forEachIndexed { rank, item ->
-                pcs.upsert(item.copy(priority = reordered.size - rank))
-            }
+            pcs.reorder(reordered.map { it.id })
         }
     }
 

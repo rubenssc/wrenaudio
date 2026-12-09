@@ -56,13 +56,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
@@ -223,7 +223,6 @@ private fun PinField(value: String, onValueChange: (String) -> Unit, enabled: Bo
             enabled = enabled,
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-            visualTransformation = PasswordVisualTransformation(),
             decorationBox = { inner ->
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val digitWidth = minOf(48.dp, maxWidth / 6f)
@@ -287,10 +286,16 @@ private fun androidx.compose.runtime.DisposableEffectScope.bindScanner(
     val future = ProcessCameraProvider.getInstance(context)
     var provider: ProcessCameraProvider? = null
     val reader = QRCodeReader()
+    val hints = mapOf(DecodeHintType.TRY_HARDER to true, DecodeHintType.ALSO_INVERTED to true)
+    var luma = ByteArray(0)
+    val lumaBuffer: (Int) -> ByteArray = { size ->
+        if (luma.size != size) luma = ByteArray(size)
+        luma
+    }
     analysis.setAnalyzer(executor) { image ->
         try {
             if (!disposed.get() && !emitted.get()) {
-                val text = decodeQr(image, reader)
+                val text = decodeQr(image, reader, hints, lumaBuffer)
                 if (text != null && emitted.compareAndSet(false, true)) {
                     main.execute { if (!disposed.get()) onQr(text) }
                 }
@@ -302,9 +307,13 @@ private fun androidx.compose.runtime.DisposableEffectScope.bindScanner(
     future.addListener({
         if (!disposed.get()) {
             try {
-                provider = future.get()
+                val cameraProvider = future.get()
+                provider = cameraProvider
+                val selector = if (cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                } else CameraSelector.DEFAULT_FRONT_CAMERA
                 preview.setSurfaceProvider(view.surfaceProvider)
-                provider?.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                cameraProvider.bindToLifecycle(owner, selector, preview, analysis)
             } catch (_: Exception) {
                 onFailure()
             }
@@ -318,7 +327,12 @@ private fun androidx.compose.runtime.DisposableEffectScope.bindScanner(
     }
 }
 
-private fun decodeQr(image: ImageProxy, reader: QRCodeReader): String? {
+private fun decodeQr(
+    image: ImageProxy,
+    reader: QRCodeReader,
+    hints: Map<DecodeHintType, Boolean>,
+    lumaBuffer: (Int) -> ByteArray,
+): String? {
     try {
         val plane = image.planes.firstOrNull() ?: return null
         val width = image.width
@@ -328,7 +342,7 @@ private fun decodeQr(image: ImageProxy, reader: QRCodeReader): String? {
         if (width <= 0 || height <= 0 || plane.rowStride <= 0 || plane.pixelStride <= 0) return null
         val last = offset.toLong() + (height - 1L) * plane.rowStride + (width - 1L) * plane.pixelStride
         if (last >= buffer.limit()) return null
-        val luma = ByteArray(width * height)
+        val luma = lumaBuffer(Math.multiplyExact(width, height))
         if (plane.pixelStride == 1) {
             for (row in 0 until height) {
                 buffer.position(offset + row * plane.rowStride)
@@ -340,10 +354,17 @@ private fun decodeQr(image: ImageProxy, reader: QRCodeReader): String? {
             }
         }
         val source = PlanarYUVLuminanceSource(luma, width, height, 0, 0, width, height, false)
-        val text = reader.decode(BinaryBitmap(HybridBinarizer(source))).text
+        val text = try {
+            reader.decode(BinaryBitmap(HybridBinarizer(source)), hints).text
+        } catch (_: ReaderException) {
+            // QRCodeReader itself does not act on ALSO_INVERTED.
+            reader.decode(BinaryBitmap(HybridBinarizer(source.invert())), hints).text
+        }
         val uri = Uri.parse(text)
         return text.takeIf { uri.scheme.equals("wrenaudio", true) && uri.host.equals("pair", true) }
     } catch (_: ReaderException) {
+        return null
+    } catch (_: RuntimeException) {
         return null
     } finally {
         reader.reset()
