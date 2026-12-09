@@ -5301,7 +5301,7 @@ dependencies = [
 
 [[package]]
 name = "wrenaudio-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "egui",
@@ -5321,7 +5321,7 @@ dependencies = [
 
 [[package]]
 name = "wrenaudio-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossbeam-channel",
  "nnnoiseless",
@@ -5334,7 +5334,7 @@ dependencies = [
 
 [[package]]
 name = "wrenaudio-net"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "crossbeam-channel",
@@ -5357,7 +5357,7 @@ dependencies = [
 
 [[package]]
 name = "wrenaudio-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "chacha20poly1305",

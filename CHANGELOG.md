@@ -6,16 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-09
+
 ### Added
 - Prepared two-stage Authenticode signing for tagged Windows releases through SignPath Foundation.
+- Static MSVC CRT linking (`+crt-static`) on Windows releases so `wrenaudio.exe` runs standalone without requiring a separate Visual C++ Redistributable install.
 
 ### Changed
-- Unified the Windows and Android app icons under the Monoline Wren design.
-- Reduced the Android release APK by 92.3% to 4.17 MB and the Windows executable by 61.8% to 8.57 MB.
-- Hardened CI and release packaging with version checks, tests for both Android variants, artifact size and compatibility checks, and an installer compilation smoke test.
+- Reduced the signed Android release APK by **92.3%** (`54.16 MB` → `4.19 MB`) via R8 full-mode shrinking, resource shrinking, English-only resource filtering, inline Material Rounded icons replacing `material-icons-extended`, single-format ZXing `QRCodeReader`, static Oboe `1.9.3` + `c++_static` + thin LTO, and mobile-only release ABIs (`arm64-v8a`, `armeabi-v7a`) with 16 KB ELF page alignment.
+- Reduced the Windows release executable by **61.7%** (`22.43 MB` → `8.59 MB`, portable ZIP `8.04 MB` → `~4.2 MB`) using thin LTO, single codegen unit, and symbol stripping.
+- Unified Windows and Android app icons under the Monoline Wren design.
+- Hardened CI and release packaging with cross-platform version checks, Android debug + release tests and R8 builds, artifact size and 16 KB alignment guards, `mapping.txt` archival, and an Inno Setup installer smoke test.
 
 ### Fixed
-- Hardened audio capture and playback, automatic reconnect, and Android audio routing ahead of the next release.
+- Fixed a native `SIGSEGV` crash on Android 16 in `AudioEngine::onAudioReady` caused by mutating read-only AAudio `AudioRecord` input callback buffers in-place.
+- Fixed low microphone recording volume on Android (`MicOnly` mode) by using `InputPreset::Generic` instead of heavily attenuated handset/voice-recognition presets while keeping `VoiceCommunication` for full-duplex hardware AEC.
+- Fixed double microphone gain application across Windows and Android (Windows `MicProcessor` is now the single post-RNNoise gain owner while honoring saved Android local preferences).
+- Fixed native Oboe channel conversion and validation (`setChannelConversionAllowed(true)` + channel-count verification) to prevent output buffer overflows on mono SCO/earpiece routes.
+- Hardened automatic reconnection and standby efficiency: instant same-phone TCP reconnect on Windows, standby TCP read timeout on Android, transient UDP `PortUnreachableException` resilience, deduplicated `ACTION_BATTERY_CHANGED` standby updates, LAN IPv4 mDNS/QR selection, Wi-Fi-bound pairing with preserved PC name, safer `AudioRoutingController` with USB audio support, WASAPI invalidated-stream recovery, and UI/tray polish.
+- Replaced `LICENSE-APACHE` stub with the full Apache License 2.0 text and retained third-party Apache notices in the Android APK.
 
 ## [0.1.0] - 2026-12-04
 
@@ -25,5 +34,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Android application (`dev.wrenaudio.app`) with Kotlin + Jetpack Compose Quiet Signal UI, Liquid Glass navigation bar, C++20 Oboe/AAudio + `libopus 1.5.2` JNI engine, zero-WakeLock `StandbyService`, smart `Media` / `Mic` / `FullDuplexAec` profile switching, and synchronized audio quality controls.
 - Release packaging and automation: embedded Windows app icon and version metadata, Inno Setup 6 Windows installer (`packaging/windows/wrenaudio.iss`), Android release APK signing support, local packager (`scripts/build-release.ps1`), and tag-driven GitHub Releases workflow (`.github/workflows/release.yml`).
 
-[Unreleased]: https://github.com/rubenssc/wrenaudio/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/rubenssc/wrenaudio/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/rubenssc/wrenaudio/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/rubenssc/wrenaudio/releases/tag/v0.1.0
