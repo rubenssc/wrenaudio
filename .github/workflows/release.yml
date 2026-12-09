@@ -83,19 +83,48 @@ jobs:
         working-directory: windows
         shell: pwsh
         run: |
-          $binary = Get-Item -LiteralPath "target\release\wrenaudio.exe"
-          if ($binary.Length -gt 12582912) {
-            throw "wrenaudio.exe is $($binary.Length) bytes (limit: 12582912)."
-          }
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-          $dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
-          if ($LASTEXITCODE -ne 0 -or -not $dumpbin) { throw "Could not find dumpbin.exe." }
-          $imports = & $dumpbin /dependents $binary.FullName
-          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed to inspect wrenaudio.exe." }
-          $imports | Write-Output
-          if ($imports -match '^\s*VCRUNTIME140\.dll\s*$') {
-            throw "wrenaudio.exe imports VCRUNTIME140.dll."
-          }
+          @'
+          import pathlib, struct, sys
+
+          data = pathlib.Path("target/release/wrenaudio.exe").read_bytes()
+          if len(data) > 12582912:
+              sys.exit(f"wrenaudio.exe is {len(data)} bytes (limit: 12582912).")
+          pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+          if data[pe_off:pe_off + 4] != b"PE\0\0":
+              sys.exit("Invalid PE header in wrenaudio.exe.")
+          num_sec = struct.unpack_from("<H", data, pe_off + 6)[0]
+          opt_size = struct.unpack_from("<H", data, pe_off + 20)[0]
+          opt_off = pe_off + 24
+          magic = struct.unpack_from("<H", data, opt_off)[0]
+          dd_off = opt_off + (112 if magic == 0x20B else 96)
+          imp_rva, _ = struct.unpack_from("<II", data, dd_off + 8)
+          sec_off = opt_off + opt_size
+          sections = [struct.unpack_from("<IIII", data, sec_off + i * 40 + 8) for i in range(num_sec)]
+
+          def rva_to_off(rva):
+              for vsize, vaddr, rawsize, rawptr in sections:
+                  if vaddr <= rva < vaddr + max(vsize, rawsize):
+                      return rawptr + (rva - vaddr)
+              raise ValueError(f"Unmapped RVA {rva:#x}")
+
+          dlls = []
+          if imp_rva:
+              off = rva_to_off(imp_rva)
+              while True:
+                  ilt, ts, fwd, name_rva, iat = struct.unpack_from("<IIIII", data, off)
+                  if not (ilt or ts or fwd or name_rva or iat):
+                      break
+                  n_off = rva_to_off(name_rva)
+                  dlls.append(data[n_off:data.index(b"\0", n_off)].decode("ascii", "replace"))
+                  off += 20
+
+          print(f"wrenaudio.exe size: {len(data)} bytes")
+          print("Imported DLLs:", ", ".join(sorted(set(dlls), key=str.lower)))
+          bad = [d for d in dlls if d.lower().startswith("vcruntime140")]
+          if bad:
+              sys.exit(f"wrenaudio.exe imports forbidden MSVC runtime DLLs: {bad}")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate SignPath configuration
         if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
