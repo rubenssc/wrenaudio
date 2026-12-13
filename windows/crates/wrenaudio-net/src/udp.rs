@@ -18,6 +18,10 @@ use wrenaudio_protocol::{
     SessionKeys,
 };
 
+const MIC_MAX_BUFFER_MS: u32 = 80;
+const UNBOUND_SPEAKER_MAX_MS: usize = 40;
+const UNBOUND_SPEAKER_MAX_AGE: Duration = Duration::from_millis(40);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct AudioStats {
     pub mic_level: f32,
@@ -53,7 +57,7 @@ impl MicRoute {
             id,
             sink,
             codec,
-            jitter: AdaptiveJitterBuffer::new(frame_ms, frame_ms.max(15), 80),
+            jitter: AdaptiveJitterBuffer::new(frame_ms, frame_ms.max(15), MIC_MAX_BUFFER_MS),
             replay: ReplayWindow::new(),
             processor: MicProcessor::new(
                 config.mic_gain_db,
@@ -67,10 +71,13 @@ impl MicRoute {
     }
 
     fn play(&mut self, now: Instant, stats: &mut AudioStats) -> Result<(), AudioError> {
+        if now < self.due {
+            return Ok(());
+        }
         // A late timer wakeup owes the sink more than one codec frame.
         for _ in 0..16 {
             if now < self.due {
-                return Ok(());
+                break;
             }
             self.due += self.interval;
             if !self.play_frame(stats)? {
@@ -80,13 +87,13 @@ impl MicRoute {
         if self.due <= now {
             self.due = now + self.interval;
         }
+        let frame_ms = u32::from(self.codec.preset().frame_samples()) / 48;
+        self.jitter
+            .trim_excess((MIC_MAX_BUFFER_MS / frame_ms).max(1) as usize);
         Ok(())
     }
 
     fn play_frame(&mut self, stats: &mut AudioStats) -> Result<bool, AudioError> {
-        let frame_ms = u32::from(self.codec.preset().frame_samples()) / 48;
-        self.jitter
-            .trim_excess(self.jitter.target_depth_ms().div_ceil(frame_ms) as usize + 4);
         let mut pcm = match self.jitter.pop() {
             PopOutcome::Frame(Some(packet)) => self.codec.decode_i16(&packet),
             PopOutcome::Frame(None) => {
@@ -137,6 +144,8 @@ pub(crate) struct SpeakerRoute {
     seq: Option<u32>,
     timestamp: u32,
     bind_replay: ReplayWindow,
+    bound_peer: Option<SocketAddr>,
+    last_capture_at: Option<Instant>,
     pending: VecDeque<i16>,
     sent_packets: u64,
 }
@@ -164,16 +173,68 @@ impl SpeakerRoute {
             seq: Some(0),
             timestamp: 0,
             bind_replay: ReplayWindow::new(),
+            bound_peer: None,
+            last_capture_at: None,
             pending: VecDeque::new(),
             sent_packets: 0,
         })
     }
 
-    fn collect_capture(&mut self) -> Result<(), AudioError> {
+    fn stereo_frame_samples(&self) -> usize {
+        usize::from(self.codec.preset().frame_samples()) * 2
+    }
+
+    fn max_unbound_samples(&self) -> usize {
+        let frame_ms = usize::from(self.codec.preset().frame_samples()) / 48;
+        (UNBOUND_SPEAKER_MAX_MS / frame_ms.max(1)).max(1) * self.stereo_frame_samples()
+    }
+
+    fn expire_unbound(&mut self, now: Instant) {
+        if self.bound_peer.is_some() {
+            return;
+        }
+        if self
+            .last_capture_at
+            .is_some_and(|at| now.saturating_duration_since(at) > UNBOUND_SPEAKER_MAX_AGE)
+        {
+            self.pending.clear();
+            self.last_capture_at = None;
+        }
+    }
+
+    fn trim_unbound(&mut self) {
+        if self.bound_peer.is_some() {
+            return;
+        }
+        let max_samples = self.max_unbound_samples();
+        if self.pending.len() > max_samples {
+            let frame = self.stereo_frame_samples();
+            let excess = self.pending.len() - max_samples;
+            let drop = excess.div_ceil(frame) * frame;
+            self.pending.drain(..drop.min(self.pending.len()));
+        }
+    }
+
+    fn bind_peer(&mut self, addr: SocketAddr, now: Instant) -> bool {
+        let changed = self.bound_peer != Some(addr);
+        if self.bound_peer.is_none() {
+            self.expire_unbound(now);
+            self.trim_unbound();
+        }
+        self.bound_peer = Some(addr);
+        changed
+    }
+
+    fn collect_capture(&mut self, now: Instant) -> Result<(), AudioError> {
+        self.expire_unbound(now);
+        let mut received = false;
         // A WASAPI wakeup can deliver several 5 ms chunks at once.
         for _ in 0..16 {
             match self.source.recv_frame(Duration::ZERO) {
-                Ok(Some(frame)) => self.pending.extend(frame),
+                Ok(Some(frame)) => {
+                    self.pending.extend(frame);
+                    received = true;
+                }
                 Ok(None) => break,
                 Err(AudioError::ChannelClosed) => {
                     tracing::warn!(stream_id = self.id, "Speaker capture channel closed");
@@ -184,6 +245,10 @@ impl SpeakerRoute {
                     break;
                 }
             }
+        }
+        if received {
+            self.last_capture_at = Some(now);
+            self.trim_unbound();
         }
         Ok(())
     }
@@ -455,6 +520,12 @@ mod win_udp {
 }
 
 impl RouteState {
+    fn clear_peer_if_idle(&mut self) {
+        if self.mic.is_none() && self.speaker.is_none() {
+            self.peer = None;
+        }
+    }
+
     fn receive(
         &mut self,
         bytes: &[u8],
@@ -462,6 +533,7 @@ impl RouteState {
         cipher: &AudioPacketCipher,
         token: u32,
         arrival_ms: u64,
+        now: Instant,
     ) {
         let Ok(h) = AudioPacketHeader::decode(bytes) else {
             return;
@@ -517,7 +589,7 @@ impl RouteState {
                     }
                 }
             }
-        } else if bind {
+        } else if bind && h.flags & AudioPacketHeader::SPEAKER != 0 {
             if let Some(route) = self
                 .speaker
                 .as_mut()
@@ -526,8 +598,14 @@ impl RouteState {
                 // UDP_BIND travels phone -> PC and therefore uses the uplink key even
                 // when it names the downlink stream. No downlink nonce can be reused.
                 if cipher.open(&mut route.bind_replay, bytes).is_ok() {
-                    if self.peer != Some(addr) {
-                        tracing::info!(%addr, stream_id = h.stream_id, bind, "UDP peer bound");
+                    let speaker_changed = route.bind_peer(addr, now);
+                    if speaker_changed || self.peer != Some(addr) {
+                        tracing::info!(
+                            %addr,
+                            stream_id = h.stream_id,
+                            bind,
+                            "UDP speaker peer bound"
+                        );
                     }
                     self.peer = Some(addr);
                 }
@@ -564,6 +642,8 @@ async fn run(
             was_active = active;
             if active {
                 tick.reset();
+            } else {
+                routes.peer = None;
             }
             #[cfg(windows)]
             {
@@ -582,15 +662,26 @@ async fn run(
             }
         }
         tokio::select! {
+            biased;
             command = incoming.recv() => match command {
                 Some(PlaneCommand::Mic(route)) => {
                     routes.mic = route;
+                    routes.clear_peer_if_idle();
+                    #[cfg(windows)]
+                    if routes.peer.is_none() {
+                        qos = None;
+                    }
                     stats.mic_level = 0.0;
                     stats.jitter_ms = 0.0;
                     stats.loss_pct = 0.0;
                 }
                 Some(PlaneCommand::Speaker(route)) => {
                     routes.speaker = route;
+                    routes.clear_peer_if_idle();
+                    #[cfg(windows)]
+                    if routes.peer.is_none() {
+                        qos = None;
+                    }
                     stats.speaker_level = 0.0;
                 }
                 Some(PlaneCommand::MicConfig(gain, gate, enabled)) => {
@@ -599,20 +690,6 @@ async fn run(
                     }
                 }
                 None => break,
-            },
-            packet = socket.recv_from(&mut buf) => {
-                if let Ok((count, addr)) = packet {
-                    if addr.ip() == remote_ip {
-                        #[cfg(windows)]
-                        let previous_peer = routes.peer;
-                        routes.receive(&buf[..count], addr, &keys.mic, token, started.elapsed().as_millis() as u64);
-                        #[cfg(windows)]
-                        if routes.peer != previous_peer {
-                            drop(qos.take());
-                            qos = routes.peer.and_then(|peer| win_udp::QosFlow::attach(&socket, peer));
-                        }
-                    }
-                }
             },
             _ = async {
                 #[cfg(windows)]
@@ -628,37 +705,62 @@ async fn run(
                     route.play(now, &mut stats).err().map(|_| route.id)
                 }) {
                     routes.mic = None;
+                    routes.clear_peer_if_idle();
                     stats.mic_level = 0.0;
                     let _ = events.send(Internal::MicStreamFailed(connection_id, stream_id)).await;
                 }
                 if let Some(stream_id) = routes.speaker.as_mut().and_then(|route| {
-                    route.collect_capture().err().map(|_| route.id)
+                    route.collect_capture(now).err().map(|_| route.id)
                 }) {
                     routes.speaker = None;
+                    routes.clear_peer_if_idle();
                     stats.speaker_level = 0.0;
                     let _ = events.send(Internal::SpeakerStreamFailed(connection_id, stream_id)).await;
                 } else if let Some(route) = &mut routes.speaker {
-                    let stream_id = route.id;
-                    let mut sent_packets = route.sent_packets;
-                    for (packet, level) in route.capture_packets(&keys.speaker, token, &mut stats) {
-                        let Some(peer) = routes.peer else { continue; };
-                        match socket.try_send_to(&packet, peer) {
-                            Ok(_) => {
-                                sent_packets += 1;
-                                if sent_packets == 1 || sent_packets.is_multiple_of(500) {
-                                    tracing::info!(
-                                        stream_id, %peer, sent_packets, level, "UDP speaker packets sent"
-                                    );
+                    if let Some(peer) = route.bound_peer {
+                        let stream_id = route.id;
+                        let mut sent_packets = route.sent_packets;
+                        for (packet, level) in route.capture_packets(&keys.speaker, token, &mut stats) {
+                            match socket.try_send_to(&packet, peer) {
+                                Ok(_) => {
+                                    sent_packets += 1;
+                                    if sent_packets == 1 || sent_packets.is_multiple_of(500) {
+                                        tracing::info!(
+                                            stream_id, %peer, sent_packets, level, "UDP speaker packets sent"
+                                        );
+                                    }
                                 }
+                                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+                                Err(err) => tracing::warn!(%err, "UDP speaker send failed"),
                             }
-                            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-                            Err(err) => tracing::warn!(%err, "UDP speaker send failed"),
                         }
+                        route.sent_packets = sent_packets;
                     }
-                    route.sent_packets = sent_packets;
                 }
                 publish.send_replace(stats);
             }
+            packet = socket.recv_from(&mut buf) => {
+                if let Ok((count, addr)) = packet {
+                    if addr.ip() == remote_ip {
+                        let now = Instant::now();
+                        #[cfg(windows)]
+                        let previous_peer = routes.peer;
+                        routes.receive(
+                            &buf[..count],
+                            addr,
+                            &keys.mic,
+                            token,
+                            now.saturating_duration_since(started).as_millis() as u64,
+                            now,
+                        );
+                        #[cfg(windows)]
+                        if routes.peer != previous_peer {
+                            drop(qos.take());
+                            qos = routes.peer.and_then(|peer| win_udp::QosFlow::attach(&socket, peer));
+                        }
+                    }
+                }
+            },
         }
     }
 }
@@ -699,7 +801,7 @@ mod tests {
         ));
         let mut speaker = SpeakerRoute::open_source(Box::new(ClosedAudio), &config, 2).unwrap();
         assert!(matches!(
-            speaker.collect_capture(),
+            speaker.collect_capture(Instant::now()),
             Err(AudioError::ChannelClosed)
         ));
     }
@@ -756,7 +858,7 @@ mod tests {
                 .unwrap();
         }
 
-        route.collect_capture().unwrap();
+        route.collect_capture(Instant::now()).unwrap();
         let packets: Vec<_> = route.capture_packets(&cipher, 1, &mut stats).collect();
         assert_eq!(packets.len(), 8);
         for (seq, (packet, _)) in (0_u32..).zip(packets) {
@@ -841,5 +943,276 @@ mod tests {
             assert!(!payload.is_empty());
         }
         assert!(route.pending.is_empty());
+    }
+
+    #[test]
+    fn speaker_route_gates_on_own_bind_keeps_freshest_40ms_and_starts_at_seq_zero() {
+        let backend = InMemoryMockBackend::default();
+        let config = AppConfig {
+            codec_preset: CodecPreset::RawPcm5ms,
+            noise_suppression: false,
+            ..AppConfig::default()
+        };
+        let mic = MicRoute::open(&backend, "mock-render", &config, 1).unwrap();
+        let speaker = SpeakerRoute::open(&backend, "mock-render", &config, 2).unwrap();
+        let mut routes = RouteState {
+            mic: Some(Box::new(mic)),
+            speaker: Some(Box::new(speaker)),
+            peer: None,
+        };
+        let uplink = AudioPacketCipher::new(&[1; 32]);
+        let downlink = AudioPacketCipher::new(&[2; 32]);
+        let addr_a: SocketAddr = "127.0.0.1:41001".parse().unwrap();
+        let addr_b: SocketAddr = "127.0.0.1:41002".parse().unwrap();
+        let t0 = Instant::now();
+
+        // Mic BIND sets routes.peer, but must NOT unlock speaker sending.
+        let mic_bind = uplink
+            .seal(
+                AudioPacketHeader {
+                    flags: AudioPacketHeader::RAW_PCM | AudioPacketHeader::BIND,
+                    stream_id: 1,
+                    seq: 0,
+                    timestamp_samples: 0,
+                    session_token_low32: 7,
+                },
+                &[],
+            )
+            .unwrap();
+        routes.receive(&mic_bind, addr_a, &uplink, 7, 0, t0);
+        assert_eq!(routes.peer, Some(addr_a));
+        assert!(routes.speaker.as_ref().unwrap().bound_peer.is_none());
+
+        // Capture 16 frames (80 ms) while unbound: only freshest 40 ms (8 frames) are kept, seq stays 0.
+        let spk = routes.speaker.as_mut().unwrap();
+        for i in 1..=16_i16 {
+            backend.queue_speaker_frame([i, -i].repeat(240)).unwrap();
+            spk.collect_capture(t0 + Duration::from_millis(u64::from(i as u16) * 5))
+                .unwrap();
+        }
+        assert!(spk.bound_peer.is_none());
+        assert_eq!(spk.seq, Some(0));
+        assert_eq!(spk.timestamp, 0);
+        assert_eq!(spk.pending.len(), 8 * 480);
+
+        // Authenticated speaker BIND unlocks sending starting at seq 0 with freshest 8 frames (9..=16).
+        let spk_bind = uplink
+            .seal(
+                AudioPacketHeader {
+                    flags: AudioPacketHeader::SPEAKER
+                        | AudioPacketHeader::RAW_PCM
+                        | AudioPacketHeader::BIND,
+                    stream_id: 2,
+                    seq: 0,
+                    timestamp_samples: 0,
+                    session_token_low32: 7,
+                },
+                &[],
+            )
+            .unwrap();
+        let bind_at = t0 + Duration::from_millis(85);
+        routes.receive(&spk_bind, addr_a, &uplink, 7, 85, bind_at);
+        let spk = routes.speaker.as_mut().unwrap();
+        assert_eq!(spk.bound_peer, Some(addr_a));
+
+        let mut stats = AudioStats::default();
+        let mut replay = ReplayWindow::new();
+        let packets: Vec<_> = spk.capture_packets(&downlink, 7, &mut stats).collect();
+        assert_eq!(packets.len(), 8);
+        for (idx, (packet, _)) in packets.into_iter().enumerate() {
+            let (hdr, pcm) = downlink.open(&mut replay, &packet).unwrap();
+            assert_eq!(hdr.seq, idx as u32);
+            assert_eq!(hdr.timestamp_samples, idx as u32 * 240);
+            let sample = idx as i16 + 9;
+            let expected = [sample.to_le_bytes(), (-sample).to_le_bytes()]
+                .concat()
+                .repeat(240);
+            assert_eq!(pcm, expected);
+        }
+
+        // Speaker BIND retry/rebind updates bound_peer and routes.peer.
+        let spk_rebind = uplink
+            .seal(
+                AudioPacketHeader {
+                    flags: AudioPacketHeader::SPEAKER
+                        | AudioPacketHeader::RAW_PCM
+                        | AudioPacketHeader::BIND,
+                    stream_id: 2,
+                    seq: 1,
+                    timestamp_samples: 0,
+                    session_token_low32: 7,
+                },
+                &[],
+            )
+            .unwrap();
+        routes.receive(
+            &spk_rebind,
+            addr_b,
+            &uplink,
+            7,
+            90,
+            bind_at + Duration::from_millis(5),
+        );
+        assert_eq!(routes.speaker.as_ref().unwrap().bound_peer, Some(addr_b));
+        assert_eq!(routes.peer, Some(addr_b));
+    }
+
+    #[test]
+    fn speaker_route_expires_old_unbound_sound_after_delay() {
+        let backend = InMemoryMockBackend::default();
+        let config = AppConfig {
+            codec_preset: CodecPreset::RawPcm5ms,
+            ..AppConfig::default()
+        };
+        let mut route = SpeakerRoute::open(&backend, "mock-render", &config, 3).unwrap();
+        let t0 = Instant::now();
+        for _ in 0..4 {
+            backend.queue_speaker_frame(vec![1111_i16; 480]).unwrap();
+        }
+        route.collect_capture(t0).unwrap();
+        assert_eq!(route.pending.len(), 4 * 480);
+
+        // After > 40 ms without fresh capture, old buffered sound expires before bind.
+        let t_late = t0 + Duration::from_millis(100);
+        route.bind_peer("127.0.0.1:41003".parse().unwrap(), t_late);
+        assert!(route.pending.is_empty());
+
+        backend.queue_speaker_frame(vec![2222_i16; 480]).unwrap();
+        route.collect_capture(t_late).unwrap();
+        let cipher = AudioPacketCipher::new(&[3; 32]);
+        let mut replay = ReplayWindow::new();
+        let mut stats = AudioStats::default();
+        let packets: Vec<_> = route.capture_packets(&cipher, 9, &mut stats).collect();
+        assert_eq!(packets.len(), 1);
+        let (hdr, pcm) = cipher.open(&mut replay, &packets[0].0).unwrap();
+        assert_eq!(hdr.seq, 0);
+        assert_eq!(pcm, 2222_i16.to_le_bytes().repeat(480));
+    }
+
+    #[test]
+    fn idle_transition_resets_stale_peer_so_new_mic_frame_binds_without_bind() {
+        let backend = InMemoryMockBackend::default();
+        let config = AppConfig {
+            codec_preset: CodecPreset::RawPcm5ms,
+            noise_suppression: false,
+            ..AppConfig::default()
+        };
+        let cipher = AudioPacketCipher::new(&[4; 32]);
+        let addr_old: SocketAddr = "127.0.0.1:41010".parse().unwrap();
+        let addr_new: SocketAddr = "127.0.0.1:41011".parse().unwrap();
+        let t0 = Instant::now();
+        let mut routes = RouteState {
+            mic: Some(Box::new(
+                MicRoute::open(&backend, "mock-render", &config, 1).unwrap(),
+            )),
+            speaker: None,
+            peer: None,
+        };
+        let old_bind = cipher
+            .seal(
+                AudioPacketHeader {
+                    flags: AudioPacketHeader::RAW_PCM | AudioPacketHeader::BIND,
+                    stream_id: 1,
+                    seq: 0,
+                    timestamp_samples: 0,
+                    session_token_low32: 11,
+                },
+                &[],
+            )
+            .unwrap();
+        routes.receive(&old_bind, addr_old, &cipher, 11, 0, t0);
+        assert_eq!(routes.peer, Some(addr_old));
+
+        // Transition to idle resets stale peer.
+        routes.mic = None;
+        routes.clear_peer_if_idle();
+        assert!(routes.peer.is_none());
+
+        // New mic route accepts an authenticated non-BIND packet from a new ephemeral port.
+        routes.mic = Some(Box::new(
+            MicRoute::open(&backend, "mock-render", &config, 2).unwrap(),
+        ));
+        let payload = 500_i16.to_le_bytes().repeat(240);
+        let frame = cipher
+            .seal(
+                AudioPacketHeader {
+                    flags: AudioPacketHeader::RAW_PCM,
+                    stream_id: 2,
+                    seq: 0,
+                    timestamp_samples: 0,
+                    session_token_low32: 11,
+                },
+                &payload,
+            )
+            .unwrap();
+        routes.receive(
+            &frame,
+            addr_new,
+            &cipher,
+            11,
+            10,
+            t0 + Duration::from_millis(10),
+        );
+        assert_eq!(routes.peer, Some(addr_new));
+        assert_eq!(routes.mic.as_ref().unwrap().jitter.stats().received, 1);
+    }
+
+    #[test]
+    fn mic_steady_playout_tolerates_burst_at_late_tick_and_bounds_excess_latency() {
+        let backend = InMemoryMockBackend::default();
+        let config = AppConfig {
+            codec_preset: CodecPreset::RawPcm5ms,
+            noise_suppression: false,
+            ..AppConfig::default()
+        };
+        let mut route = MicRoute::open(&backend, "mock-render", &config, 1).unwrap();
+        let mic = backend.microphone_frames();
+        let mut stats = AudioStats::default();
+        let payload = 1000_i16.to_le_bytes().repeat(240);
+
+        // Steady 5 ms playout: no drops, no missing frames.
+        let mut seq = 0_u32;
+        let mut now = route.due;
+        for _ in 0..3 {
+            route
+                .jitter
+                .push(seq, u64::from(seq) * 5, Some(payload.clone()));
+            seq += 1;
+        }
+        for _ in 0..20 {
+            route.play(now, &mut stats).unwrap();
+            let _ = mic.try_recv();
+            now += Duration::from_millis(5);
+            route
+                .jitter
+                .push(seq, u64::from(seq) * 5, Some(payload.clone()));
+            seq += 1;
+        }
+        assert_eq!(route.jitter.stats().dropped, 0);
+        assert_eq!(route.jitter.stats().missing, 0);
+
+        // Late tick (+35 ms, 7 frames owed) with a 12-frame (60 ms) arrival burst: catch-up plays before trim.
+        let burst_at = u64::from(seq) * 5 + 35;
+        for _ in 0..12 {
+            route.jitter.push(seq, burst_at, Some(payload.clone()));
+            seq += 1;
+        }
+        now += Duration::from_millis(35);
+        route.play(now, &mut stats).unwrap();
+        while mic.try_recv().is_ok() {}
+        assert_eq!(route.jitter.stats().dropped, 0);
+        assert_eq!(route.jitter.stats().missing, 0);
+        assert!(route.jitter.buffered_span_ms() <= MIC_MAX_BUFFER_MS);
+
+        // Excessive backlog (24 frames = 120 ms) when only 1 frame is due is trimmed to the 80 ms ceiling.
+        let overload_at = burst_at + 5;
+        for _ in 0..24 {
+            route.jitter.push(seq, overload_at, Some(payload.clone()));
+            seq += 1;
+        }
+        now = route.due;
+        route.play(now, &mut stats).unwrap();
+        assert!(route.jitter.stats().dropped > 0);
+        assert!(route.jitter.buffered_span_ms() <= MIC_MAX_BUFFER_MS);
     }
 }

@@ -122,6 +122,16 @@ bool AudioEngine::stopSpeaker() {
     return switchStreams();
 }
 
+void AudioEngine::setRecoveryPaused(bool paused) {
+    {
+        std::lock_guard lock(mutex_);
+        recoveryPaused_ = paused;
+    }
+    if (!paused) {
+        recovery_->wake.notify_one();
+    }
+}
+
 void AudioEngine::setMicGain(float db) {
     gain_.store(std::pow(10.f, std::clamp(std::isfinite(db) ? db : 0.f, -12.f, 24.f) / 20.f),
                 std::memory_order_relaxed);
@@ -142,15 +152,23 @@ int AudioEngine::queuedSpeakerFrames() const {
 bool AudioEngine::switchStreams() {
     closeStreams();
     const auto p = profile();
+    if (p == AudioProfile::Idle) {
+        retryPending_ = false;
+        return true;
+    }
+    const uint64_t generation = ++streamGeneration_;
     micSamplesAtomic_.store(mic_.samples, std::memory_order_relaxed);
-    if ((mic_.samples && !openStream(true, p)) || (speaker_.samples && !openStream(false, p))) {
+    if ((mic_.samples && !openStream(true, p, generation)) ||
+        (speaker_.samples && !openStream(false, p, generation))) {
         closeStreams();
+        retryPending_ = true;
         return false;
     }
+    retryPending_ = false;
     return true;
 }
 
-bool AudioEngine::openStream(bool input, AudioProfile p) {
+bool AudioEngine::openStream(bool input, AudioProfile p, uint64_t generation) {
     oboe::AudioStreamBuilder builder;
     builder.setDirection(input ? oboe::Direction::Input : oboe::Direction::Output);
     builder.setSampleRate(Rate);
@@ -161,7 +179,7 @@ bool AudioEngine::openStream(bool input, AudioProfile p) {
     const int channels = input ? 1 : 2;
     builder.setChannelCount(channels);
     builder.setDataCallback(this);
-    builder.setErrorCallback(recovery_);
+    builder.setErrorCallback(std::make_shared<StreamErrorForwarder>(recovery_, generation));
     const bool call = p == AudioProfile::FullDuplexAec;
     if (input) {
         builder.setInputPreset(call && suppression_ ? oboe::InputPreset::VoiceCommunication
@@ -233,6 +251,7 @@ bool AudioEngine::openStream(bool input, AudioProfile p) {
 }
 
 void AudioEngine::closeStreams() {
+    ++streamGeneration_;
     micSamplesAtomic_.store(0, std::memory_order_relaxed);
     wakeMicWaiters();
     for (auto* stream : {&input_, &output_}) {
@@ -262,18 +281,40 @@ void AudioEngine::recover() {
     std::unique_lock lock(mutex_);
     while (!shutdown_) {
         recovery_->wake.wait_for(lock, 250ms, [this] {
-            return shutdown_ || recovery_->reopen.load(std::memory_order_acquire);
+            return shutdown_ ||
+                   (!recoveryPaused_ &&
+                    (retryPending_ ||
+                     (streamGeneration_ > 0 &&
+                      recovery_->failedGeneration.load(std::memory_order_acquire) ==
+                          streamGeneration_)));
         });
         if (shutdown_) break;
-        if (!recovery_->reopen.exchange(false, std::memory_order_acq_rel)) continue;
+        if (recoveryPaused_) continue;
+        const bool genFailed =
+            streamGeneration_ > 0 &&
+            recovery_->failedGeneration.exchange(0, std::memory_order_acq_rel) == streamGeneration_;
+        if (!retryPending_ && !genFailed) continue;
         bool failed = false;
         if (profile() != AudioProfile::Idle) {
-            std::scoped_lock dataLocks(micReadMutex_, speakerWriteMutex_);
-            failed = !switchStreams();
+            const auto isDown = [](const std::shared_ptr<oboe::AudioStream>& s) {
+                if (!s) return true;
+                const auto state = s->getState();
+                return state == oboe::StreamState::Closed ||
+                       state == oboe::StreamState::Disconnected;
+            };
+            const bool needsRecover = retryPending_ ||
+                                      (mic_.samples && isDown(input_)) ||
+                                      (speaker_.samples && isDown(output_));
+            if (needsRecover) {
+                std::scoped_lock dataLocks(micReadMutex_, speakerWriteMutex_);
+                failed = !switchStreams();
+            }
         }
+        retryPending_ = failed;
         if (failed) {
-            recovery_->wake.wait_for(lock, 500ms, [this] { return shutdown_; });
-            recovery_->reopen.store(true, std::memory_order_release);
+            recovery_->wake.wait_for(lock, 500ms, [this] {
+                return shutdown_ || recoveryPaused_;
+            });
         }
     }
 }

@@ -28,7 +28,7 @@
   - Green microphone indicator stays **OFF** (hardware is closed).
   - Native C++ Oboe streams & `libopus` codecs are **not allocated**.
   - **0 WakeLocks** and **0 WifiLocks** are held.
-  - One coroutine blocks on encrypted TCP `read()`; when the PC is offline, reconnection backs off (`2s → 5s → 15s → 30s → 60s`) and wakes immediately on `ConnectivityManager.NetworkCallback` Wi-Fi changes.
+  - One coroutine blocks on encrypted TCP `read()`. Reconnection backs off (`2s → 5s → 15s → 30s → 60s`) and wakes on supported network changes. After losing an authenticated session, a failed connection to its saved address gets one additional retry after 500 ms before discovery. The phone rechecks trust and network availability. Cold starts and extended outages use the regular schedule.
 
 ### Active Streaming (`MicOnly` / `SpeakerOnly` / `FullDuplexAec`)
 - On `StartMic` or `StartSpeaker`:
@@ -38,5 +38,6 @@
     - `SpeakerOnly`: `AudioManager.MODE_NORMAL`, Oboe `Usage::Media`, stereo 48 kHz.
     - `MicOnly` uses Oboe `InputPreset::Generic` at 48 kHz mono. Windows handles the noise gate and optional RNNoise processing.
     - `FullDuplexAec` uses Oboe `Usage::VoiceCommunication` for output. It requests `InputPreset::VoiceCommunication` for input when both devices enable suppression, otherwise `Generic`. Echo cancellation depends on the device. WrenAudio takes control of communication routing only if the current mode is normal.
+  - During transitions between a single stream and duplex, the service pauses native recovery until it has finished routing and switching streams. Oboe error callbacks identify the stream generation so delayed notifications from old streams cannot restart a healthy replacement.
 - On `StopMic` / `StopSpeaker` returning both streams to `Idle`:
   - Closes Oboe streams, frees native buffers, resets `AudioManager.MODE_NORMAL`, and immediately releases both `WakeLock` and `WIFI_MODE_FULL_LOW_LATENCY`.

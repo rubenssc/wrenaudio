@@ -55,6 +55,8 @@ class NativeAudioEngine : AutoCloseable {
         return false
     }
 
+    fun setRecoveryPaused(paused: Boolean) = withHandle { nativeSetRecoveryPaused(it, paused) }
+
     fun setMicGain(gainDb: Float) = withHandle { nativeSetMicGain(it, gainDb) }
 
     fun setSpeakerGain(gain: Float) = withHandle { nativeSetSpeakerGain(it, gain) }
@@ -148,6 +150,7 @@ class NativeAudioEngine : AutoCloseable {
     private external fun nativeStopMic(handle: Long): Boolean
     private external fun nativeStartSpeaker(handle: Long, samples: Int, raw: Boolean): Boolean
     private external fun nativeStopSpeaker(handle: Long): Boolean
+    private external fun nativeSetRecoveryPaused(handle: Long, paused: Boolean)
     private external fun nativeSetMicGain(handle: Long, gain: Float)
     private external fun nativeSetSpeakerGain(handle: Long, gain: Float)
     private external fun nativeQueuedSpeakerFrames(handle: Long): Int

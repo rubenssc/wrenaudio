@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Android 11 and later use a notification to resume standby after reboot. Standby waits for Wi-Fi or a default VPN before reconnecting.
 
 ### Fixed
+- Wait for the phone to bind each speaker stream before sending audio, including when the microphone is already active. Retain up to 40 ms of recent audio during startup and discard stale samples.
+- Forget the old UDP address when both streams stop. Let Windows microphone playout catch up after a late wake before trimming excess buffered audio.
+- Prevent Android from reopening an obsolete audio profile while switching into or out of duplex mode.
+- Retry the last authenticated PC once before network discovery after a brief interruption.
 - Prevent late speaker packets and speaker setup retries from disrupting new audio streams. Clear stale activity after Windows audio endpoint changes and restore neutral volume when sync is disabled.
 - Route multichannel loopback audio by speaker position and reuse capture buffers.
 - Recheck trust during reconnect, restrict notification-driven resume to the app and exclude Android preferences from device transfer.

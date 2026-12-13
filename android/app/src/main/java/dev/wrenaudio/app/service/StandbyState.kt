@@ -46,3 +46,44 @@ class ReconnectBackoff {
         val delays = longArrayOf(2_000, 5_000, 15_000, 30_000, 60_000)
     }
 }
+
+internal data class FastReconnectTarget(
+    val pcId: String,
+    val host: String,
+    val port: Int,
+)
+
+internal class FastReconnectRetry {
+    private var armed: FastReconnectTarget? = null
+
+    fun recordAuthenticated(pcId: String, host: String, port: Int) {
+        if (host.isNotBlank() && port > 0) {
+            armed = FastReconnectTarget(pcId, host, port)
+        }
+    }
+
+    fun takeForAttempt(): FastReconnectTarget? = armed.also { armed = null }
+
+    fun clear() {
+        armed = null
+    }
+
+    companion object {
+        const val RETRY_DELAY_MS = 500L
+
+        fun isEligible(
+            target: FastReconnectTarget?,
+            pcId: String,
+            port: Int,
+            savedHosts: List<String>,
+            trusted: Boolean,
+            hasNetwork: Boolean,
+        ): Boolean =
+            target != null &&
+                trusted &&
+                hasNetwork &&
+                target.pcId == pcId &&
+                target.port == port &&
+                target.host in savedHosts
+    }
+}

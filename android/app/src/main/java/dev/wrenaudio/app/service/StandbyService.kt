@@ -86,6 +86,12 @@ import java.util.concurrent.locks.LockSupport
 
 internal enum class UplinkStreamRole { Mic, SpeakerBind }
 
+internal fun shouldPauseNativeRecovery(oldProfile: AudioProfile, nextProfile: AudioProfile): Boolean =
+    oldProfile != AudioProfile.Idle &&
+        nextProfile != AudioProfile.Idle &&
+        oldProfile != nextProfile &&
+        (oldProfile == AudioProfile.FullDuplexAec || nextProfile == AudioProfile.FullDuplexAec)
+
 internal fun isPairedAttemptTrusted(
     expectedGeneration: Long,
     currentGeneration: Long,
@@ -380,6 +386,7 @@ class StandbyService : Service() {
 
     private suspend fun maintainConnection() {
         val backoff = ReconnectBackoff()
+        val fastRetry = FastReconnectRetry()
         while (currentCoroutineContext().isActive) {
             if (wifiAvailable.tryReceive().isSuccess) {
                 backoff.reset()
@@ -389,18 +396,21 @@ class StandbyService : Service() {
             fun hasStandbyNetwork(): Boolean = synchronized(socketLock) { vpnNetwork != null || wifiNetwork != null }
             val paired = try { pcs.list() } catch (_: Exception) { emptyList() }
             if (paired.isEmpty()) {
+                fastRetry.clear()
                 publish(ConnectionPhase.Reconnecting)
                 stateChanged.receive()
                 backoff.reset()
                 continue
             }
             if (!hasStandbyNetwork()) {
+                fastRetry.clear()
                 publish(ConnectionPhase.Reconnecting)
                 wifiAvailable.receive()
                 backoff.reset()
                 continue
             }
             publish(ConnectionPhase.Connecting)
+            val fastRetryTarget = fastRetry.takeForAttempt()
             var discovered: List<PcDiscoveryManager.DiscoveredPc>? = null
             val fingerprints = paired.associate { pc ->
                 pc.id to runCatching {
@@ -411,10 +421,29 @@ class StandbyService : Service() {
             val knownIds = fingerprints.values.filterNotNull().toSet()
             attempt@ for (pc in paired) {
                 if (!isCurrent() || !hasStandbyNetwork()) break@attempt
+                val onAuthenticated: (String, Int) -> Unit = { host, port ->
+                    backoff.reset()
+                    fastRetry.recordAuthenticated(pc.id, host, port)
+                }
                 val savedHosts = listOfNotNull(pc.manualHost, pc.lastIp)
                 val savedTriedOnWifi = synchronized(socketLock) { vpnNetwork == null }
-                if (tryEndpoints(pc, pc.port, savedHosts, attemptGeneration, preferVpn = true, backoff::reset)) break@attempt
+                if (tryEndpoints(pc, pc.port, savedHosts, attemptGeneration, preferVpn = true, onAuthenticated)) break@attempt
                 if (!isCurrent()) break@attempt
+                if (FastReconnectRetry.isEligible(
+                        fastRetryTarget, pc.id, pc.port, savedHosts,
+                        trusted = isAttemptStillTrusted(attemptGeneration, pc),
+                        hasNetwork = hasStandbyNetwork(),
+                    )
+                ) {
+                    delay(FastReconnectRetry.RETRY_DELAY_MS)
+                    if (!isCurrent() || !hasStandbyNetwork()) break@attempt
+                    if (isAttemptStillTrusted(attemptGeneration, pc) &&
+                        tryEndpoints(pc, fastRetryTarget!!.port, listOf(fastRetryTarget.host), attemptGeneration, preferVpn = true, onAuthenticated)
+                    ) {
+                        break@attempt
+                    }
+                    if (!isCurrent()) break@attempt
+                }
                 if (synchronized(socketLock) { wifiNetwork } == null) continue@attempt
                 val endpoints = discovered ?: discovery.discover().also { discovered = it }
                 if (!isCurrent()) break@attempt
@@ -427,17 +456,19 @@ class StandbyService : Service() {
                 for (endpoint in matches) {
                     if (!isCurrent() || synchronized(socketLock) { wifiNetwork } == null) break@attempt
                     if (savedTriedOnWifi && endpoint.port == pc.port && endpoint.host in savedHosts) continue
-                    if (tryEndpoints(pc, endpoint.port, listOf(endpoint.host), attemptGeneration, preferVpn = false, backoff::reset)) {
+                    if (tryEndpoints(pc, endpoint.port, listOf(endpoint.host), attemptGeneration, preferVpn = false, onAuthenticated)) {
                         break@attempt
                     }
                 }
             }
             if (!isCurrent()) {
+                fastRetry.clear()
                 backoff.reset()
                 continue
             }
             publish(ConnectionPhase.Reconnecting)
             if (!hasStandbyNetwork()) {
+                fastRetry.clear()
                 wifiAvailable.receive()
                 backoff.reset()
             } else if (withTimeoutOrNull(backoff.nextDelayMs()) { wifiAvailable.receive() } != null) {
@@ -459,7 +490,7 @@ class StandbyService : Service() {
         hosts: List<String>,
         attemptGeneration: Long,
         preferVpn: Boolean,
-        authenticated: () -> Unit,
+        authenticated: (String, Int) -> Unit,
     ): Boolean {
         for (host in hosts.filter(String::isNotBlank).distinct()) {
             currentCoroutineContext().ensureActive()
@@ -495,10 +526,11 @@ class StandbyService : Service() {
                     require(response.udpPort.toInt() != 0)
                     socket.soTimeout = 105_000
                     if (!isAttemptStillTrusted(attemptGeneration, pc)) return false
-                    pcs.recordEndpoint(pc.id, socket.inetAddress.hostAddress ?: host, port, response.udpPort.toInt())
+                    val resolvedHost = socket.inetAddress.hostAddress ?: host
+                    pcs.recordEndpoint(pc.id, resolvedHost, port, response.udpPort.toInt())
                     verified = true
                     Log.i(TAG, "Connected and authenticated to ${pc.name} (${socket.inetAddress.hostAddress}:$port, udp=${response.udpPort.toInt()})")
-                    authenticated()
+                    authenticated(resolvedHost, port)
                     ControlCipher(keys.kCtrlC2s, keys.kCtrlS2c).use { cipher ->
                         ConnectedSession(socket, network, keys, response.udpPort.toInt(), response.sessionTokenU64.toUInt())
                             .run(pc, input, output, cipher)
@@ -762,52 +794,63 @@ class StandbyService : Service() {
                 nativeEngineGate.lock(this)
                 holdsEngineGate = true
             }
-            prepareActiveAudio(profile)
-            val connection = udp ?: DatagramSocket().also {
-                try {
-                    network.bindSocket(it)
-                    runCatching { it.trafficClass = 0xB8 }
-                    it.connect(tcp.inetAddress, udpPort)
-                    it.soTimeout = 40
-                    udp = it
-                } catch (e: Exception) {
-                    runCatching { it.close() }
-                    throw e
-                }
+            val pausedEngine = if (shouldPauseNativeRecovery(oldProfile, profile)) {
+                engine?.also { it.setRecoveryPaused(true) }
+            } else {
+                null
             }
-            if (restartMic && nextMic != null) {
-                // Establish the route while the microphone hardware is starting.
-                try {
-                    sendUdp(
-                        connection,
-                        uplinkSequencer.nextMicHeader(nextMic.id, flags(nextMic.codec, false) or BIND, micTimestamp),
-                        EMPTY,
-                    )
-                    Log.i(TAG, "Sent initial UDP_BIND mic stream=${nextMic.id}")
-                } catch (e: IOException) {
-                    // Windows can also learn the return address from the first mic frame.
-                    logUdpError("Initial UDP_BIND mic stream=${nextMic.id}", e)
+            val connection: DatagramSocket
+            val audio: NativeAudioEngine
+            try {
+                prepareActiveAudio(profile)
+                connection = udp ?: DatagramSocket().also {
+                    try {
+                        network.bindSocket(it)
+                        runCatching { it.trafficClass = 0xB8 }
+                        it.connect(tcp.inetAddress, udpPort)
+                        it.soTimeout = 40
+                        udp = it
+                    } catch (e: Exception) {
+                        runCatching { it.close() }
+                        throw e
+                    }
                 }
-            }
-            val audio = engine ?: NativeAudioEngine().also { engine = it }
-            val speakerGain = when {
-                localSpeakerMute.get() || (syncSpeakerVolume && pcSpeakerMuted) -> 0f
-                syncSpeakerVolume -> pcSpeakerVolume
-                else -> 1f
-            }
-            audio.setSpeakerGain(speakerGain)
-            if (oldProfile != profile) Log.i(TAG, "Stream profile $oldProfile -> $profile")
-            if (restartMic) {
-                val operation = if (nextMic == null) "stopMic" else "startMic"
-                logStreamResult(operation) {
-                    if (nextMic == null) audio.stopMic() else audio.startMic(nextMic.codec, nextMic.ns, nextMic.gain)
+                if (restartMic && nextMic != null) {
+                    // Establish the route while the microphone hardware is starting.
+                    try {
+                        sendUdp(
+                            connection,
+                            uplinkSequencer.nextMicHeader(nextMic.id, flags(nextMic.codec, false) or BIND, micTimestamp),
+                            EMPTY,
+                        )
+                        Log.i(TAG, "Sent initial UDP_BIND mic stream=${nextMic.id}")
+                    } catch (e: IOException) {
+                        // Windows can also learn the return address from the first mic frame.
+                        logUdpError("Initial UDP_BIND mic stream=${nextMic.id}", e)
+                    }
                 }
-            }
-            if (restartSpeaker) {
-                val operation = if (nextSpeaker == null) "stopSpeaker" else "startSpeaker"
-                logStreamResult(operation) {
-                    if (nextSpeaker == null) audio.stopSpeaker() else audio.startSpeaker(nextSpeaker.codec)
+                audio = engine ?: NativeAudioEngine().also { engine = it }
+                val speakerGain = when {
+                    localSpeakerMute.get() || (syncSpeakerVolume && pcSpeakerMuted) -> 0f
+                    syncSpeakerVolume -> pcSpeakerVolume
+                    else -> 1f
                 }
+                audio.setSpeakerGain(speakerGain)
+                if (oldProfile != profile) Log.i(TAG, "Stream profile $oldProfile -> $profile")
+                if (restartMic) {
+                    val operation = if (nextMic == null) "stopMic" else "startMic"
+                    logStreamResult(operation) {
+                        if (nextMic == null) audio.stopMic() else audio.startMic(nextMic.codec, nextMic.ns, nextMic.gain)
+                    }
+                }
+                if (restartSpeaker) {
+                    val operation = if (nextSpeaker == null) "stopSpeaker" else "startSpeaker"
+                    logStreamResult(operation) {
+                        if (nextSpeaker == null) audio.stopSpeaker() else audio.startSpeaker(nextSpeaker.codec)
+                    }
+                }
+            } finally {
+                pausedEngine?.setRecoveryPaused(false)
             }
             nextMic?.let {
                 audio.setMicGain(it.gain)
@@ -891,16 +934,19 @@ class StandbyService : Service() {
             val baseFlags = flags(mic.codec, false)
             val frameSamples = mic.codec.frameSamples.toInt()
             val silenceThreshold = mic.codec.sampleRate.toInt() * 150 / 1000
+            var captured = 0L
+            var sent = 0L
+            var dtxFrames = 0L
             try {
                 AudioPacketCipher(keys.kUdpMic).use { cipher ->
                     withAudioThreadPriority {
-                        var sent = 0L
                         var silentSamples = 0
                         var lastSilenceAt = Long.MIN_VALUE
                         while (context.isActive && !socket.isClosed) {
                             val size = audio.waitReadEncodedMicFrame(buffer)
                             if (!context.isActive) break
                             if (size == 0) continue
+                            captured++
                             val timestamp = micTimestamp
                             micTimestamp += frameSamples.toUInt()
                             if (privacyMuted.get()) {
@@ -916,6 +962,7 @@ class StandbyService : Service() {
                             }
                             val dtx = silentSamples > silenceThreshold
                             if (dtx) {
+                                dtxFrames++
                                 val now = SystemClock.elapsedRealtime()
                                 if (lastSilenceAt != Long.MIN_VALUE && now - lastSilenceAt < 200L) continue
                                 lastSilenceAt = now
@@ -940,6 +987,7 @@ class StandbyService : Service() {
                     }
                 }
             } finally {
+                Log.i(TAG, "Mic stream stopped: stream=${mic.id} captured=$captured sent=$sent dtx=$dtxFrames")
                 audio.wakeMic()
             }
         }

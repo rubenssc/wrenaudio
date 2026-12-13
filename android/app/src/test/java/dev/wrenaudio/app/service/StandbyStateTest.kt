@@ -181,4 +181,83 @@ class StandbyStateTest {
         assertEquals("Studio PC", sanitizeDisplayName("Studio\r\n\u202E PC\u2066\u0007", "fallback"))
         assertEquals("MyHost", sanitizeDisplayName("\n\u202E\t", "My\rHost"))
     }
+
+    @Test
+    fun recoveryPauseAppliesOnlyToNonIdleTransitionsEnteringOrLeavingFullDuplex() {
+        val expectedPaused = setOf(
+            AudioProfile.SpeakerOnly to AudioProfile.FullDuplexAec,
+            AudioProfile.MicOnly to AudioProfile.FullDuplexAec,
+            AudioProfile.FullDuplexAec to AudioProfile.SpeakerOnly,
+            AudioProfile.FullDuplexAec to AudioProfile.MicOnly,
+        )
+        for (old in AudioProfile.entries) {
+            for (next in AudioProfile.entries) {
+                assertEquals(
+                    "transition $old -> $next",
+                    (old to next) in expectedPaused,
+                    shouldPauseNativeRecovery(old, next),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun fastReconnectRetryIsOneShotEligibleOnlyForSameTrustedSavedTargetAndResetsOnClear() {
+        val retry = FastReconnectRetry()
+        // Cold start: nothing armed.
+        assertEquals(null, retry.takeForAttempt())
+        assertFalse(
+            FastReconnectRetry.isEligible(
+                target = null,
+                pcId = "pc-a",
+                port = 48120,
+                savedHosts = listOf("192.168.1.10"),
+                trusted = true,
+                hasNetwork = true,
+            ),
+        )
+
+        // Armed after authenticated session; consumed on first outer attempt even if it fails.
+        retry.recordAuthenticated("pc-a", "192.168.1.10", 48120)
+        val target = retry.takeForAttempt()
+        assertEquals(FastReconnectTarget("pc-a", "192.168.1.10", 48120), target)
+        assertEquals(null, retry.takeForAttempt())
+
+        // Eligibility checks: same PC, port, saved host, trusted, and network available.
+        assertTrue(
+            FastReconnectRetry.isEligible(
+                target, "pc-a", 48120, listOf("192.168.1.10"), trusted = true, hasNetwork = true,
+            ),
+        )
+        assertFalse(
+            FastReconnectRetry.isEligible(
+                target, "pc-b", 48120, listOf("192.168.1.10"), trusted = true, hasNetwork = true,
+            ),
+        )
+        assertFalse(
+            FastReconnectRetry.isEligible(
+                target, "pc-a", 48121, listOf("192.168.1.10"), trusted = true, hasNetwork = true,
+            ),
+        )
+        assertFalse(
+            FastReconnectRetry.isEligible(
+                target, "pc-a", 48120, listOf("192.168.1.99"), trusted = true, hasNetwork = true,
+            ),
+        )
+        assertFalse(
+            FastReconnectRetry.isEligible(
+                target, "pc-a", 48120, listOf("192.168.1.10"), trusted = false, hasNetwork = true,
+            ),
+        )
+        assertFalse(
+            FastReconnectRetry.isEligible(
+                target, "pc-a", 48120, listOf("192.168.1.10"), trusted = true, hasNetwork = false,
+            ),
+        )
+
+        // Clear resets armed target (e.g. network drop, paired list change, or empty list).
+        retry.recordAuthenticated("pc-a", "192.168.1.10", 48120)
+        retry.clear()
+        assertEquals(null, retry.takeForAttempt())
+    }
 }

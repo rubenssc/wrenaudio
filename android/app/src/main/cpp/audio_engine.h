@@ -19,6 +19,7 @@ public:
     bool stopMic();
     bool startSpeaker(int samples, bool raw);
     bool stopSpeaker();
+    void setRecoveryPaused(bool paused);
     void setMicGain(float db);
     void setSpeakerGain(float gain);
     int queuedSpeakerFrames() const;
@@ -34,12 +35,26 @@ public:
 
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream*, void*, int32_t) override;
 private:
-    struct StreamRecovery final : oboe::AudioStreamErrorCallback {
+    struct StreamRecovery final {
         std::condition_variable wake;
-        std::atomic<bool> reopen{false};
-        void onErrorAfterClose(oboe::AudioStream*, oboe::Result) override {
-            reopen.store(true, std::memory_order_release);
+        std::atomic<uint64_t> failedGeneration{0};
+        void requestReopen(uint64_t generation) {
+            uint64_t prev = failedGeneration.load(std::memory_order_relaxed);
+            while (prev < generation &&
+                   !failedGeneration.compare_exchange_weak(
+                       prev, generation, std::memory_order_release, std::memory_order_relaxed)) {}
             wake.notify_one();
+        }
+    };
+    struct StreamErrorForwarder final : oboe::AudioStreamErrorCallback {
+        std::weak_ptr<StreamRecovery> recovery;
+        uint64_t generation;
+        StreamErrorForwarder(std::weak_ptr<StreamRecovery> target, uint64_t gen)
+            : recovery(std::move(target)), generation(gen) {}
+        void onErrorAfterClose(oboe::AudioStream*, oboe::Result) override {
+            if (auto target = recovery.lock()) {
+                target->requestReopen(generation);
+            }
         }
     };
     struct Format {
@@ -48,7 +63,7 @@ private:
     };
     AudioProfile profile() const;
     bool switchStreams();
-    bool openStream(bool input, AudioProfile profile);
+    bool openStream(bool input, AudioProfile profile, uint64_t generation);
     void closeStreams();
     void recover();
     int readMic(uint8_t* dst, int capacity);
@@ -57,6 +72,9 @@ private:
 
     std::mutex mutex_, micReadMutex_, speakerWriteMutex_;
     bool shutdown_ = false;
+    bool recoveryPaused_ = false;
+    bool retryPending_ = false;
+    uint64_t streamGeneration_ = 0;
     std::shared_ptr<StreamRecovery> recovery_ = std::make_shared<StreamRecovery>();
     std::shared_ptr<oboe::AudioStream> input_, output_;
     std::unique_ptr<oboe::LatencyTuner> latencyTuner_;
