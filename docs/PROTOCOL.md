@@ -30,8 +30,7 @@ All primitives follow standard RFCs so Rust (`chacha20poly1305`, `x25519-dalek`,
 - **Key Exchange:** Ephemeral X25519 (RFC 7748), 32-byte public keys and 32-byte shared secret `ss`.
 - **KDF:** HKDF-SHA256 (RFC 5869).
 - **AEAD:** ChaCha20-Poly1305 (RFC 8439), 32-byte key, 12-byte nonce, 16-byte tag.
-- **Nonce Construction (12 bytes):** `0x00, 0x00, 0x00, 0x00 || seq_u64_be`.
-  - Sequence numbers start at `0` for each direction/channel and increment strictly by `1`.
+- **TCP control nonce (12 bytes)** is `0x00, 0x00, 0x00, 0x00 || seq_u64_be`. Each direction starts at zero and increments by one. UDP uses the stream-specific layout in section 6.
 
 ### 4.1 Pre-Authentication Handshake Framing (TCP)
 
@@ -62,7 +61,10 @@ Before session keys are derived, handshake frames use plaintext length-prefixed 
    - Verifies `pc_ed25519_pk` (if QR scanned), verifies `pc_sig` and `pc_proof` using the 6-digit PIN.
    - Computes `phone_proof = HMAC-SHA256(key = pin_utf8, msg = "phone" || T || ss)` and `phone_sig = Ed25519_Sign(phone_ed25519_sk, "wrenaudio-pair-phone-v1" || T)`.
    - Sends `{ phone_proof, phone_sig }`.
-4. **PC → Phone (`PairResult`):** Verifies `phone_proof` and `phone_sig`, persists `phone_ed25519_pk`, responds `{ ok: true, pc_id }`. Phone persists `pc_ed25519_pk`.
+4. **Compare codes.** Both apps display the first six bytes of `T` as uppercase hexadecimal in three groups of four characters, e.g. `3FAB 3A4E 7EE4` for the test vector. After checking `phone_proof` and `phone_sig`, Windows waits for explicit approval of that exchange for up to 45 seconds within the pairing window. Cancel if any digit differs.
+5. **PC → Phone (`PairResult`).** Only after approval does Windows persist `phone_ed25519_pk` and respond `{ ok: true, pc_id }`. Android saves `pc_ed25519_pk` after success. Manual PIN entry requires a final confirmation on Android. This does not roll back Windows approval if canceled.
+
+Comparison uses the existing transcript and adds no wire fields. Upgrade both endpoints for new enrollment. Older versions may lack the code display or time out during approval. Reconnection with saved keys is unchanged.
 
 ### 4.3 Session Handshake (Every Connect / Reconnect)
 
@@ -124,4 +126,5 @@ Offset  Size  Field
 ```
 - **AAD:** Bytes `0..16` (the entire header).
 - **Nonce (12 bytes):** `0x00, 0x00 || stream_id_be (2B) || 0x00, 0x00, 0x00, 0x00 || seq_u32_be (4B)`.
-- **Replay Window:** 64-packet sliding bitmask per `(direction, stream_id)`.
+- **Replay window** uses a 64-packet sliding bitmask per key and stream ID. Check the expected route and authenticate the packet before advancing its window. A delayed packet from a stopped stream must leave the current window unchanged.
+- **Binding and sequence numbers.** The phone sends both types of bind packet with the uplink key, even when the speaker flag identifies a downlink stream. Windows allocates distinct stream IDs for the lifetime of a connection. Android counts microphone traffic and speaker binds separately so speaker retries do not create apparent microphone loss. Restarting the microphone within the session preserves its counter. Never wrap a sequence number or reuse a key, stream ID and sequence combination.

@@ -413,6 +413,34 @@ data class AudioPacketHeader(
     }
 }
 
+data class AudioPacketFilter(
+    val streamId: UShort,
+    val sessionTokenLow32: UInt,
+    val speaker: Boolean,
+    val bind: Boolean,
+    val rawPcm: Boolean,
+) {
+    fun matches(header: AudioPacketHeader): Boolean {
+        val wireFlags = header.flags.toInt()
+        return header.streamId == streamId &&
+            header.sessionTokenLow32 == sessionTokenLow32 &&
+            ((wireFlags and AudioPacketHeader.SPEAKER) != 0) == speaker &&
+            ((wireFlags and AudioPacketHeader.BIND) != 0) == bind &&
+            ((wireFlags and AudioPacketHeader.RAW_PCM) != 0) == rawPcm
+    }
+
+    companion object {
+        fun forSpeaker(streamId: UShort, sessionTokenLow32: UInt, codec: CodecPreset): AudioPacketFilter =
+            AudioPacketFilter(
+                streamId = streamId,
+                sessionTokenLow32 = sessionTokenLow32,
+                speaker = true,
+                bind = false,
+                rawPcm = codec == CodecPreset.RawPcm5ms,
+            )
+    }
+}
+
 private fun ByteArray.putUInt(offset: Int, value: UInt) {
     this[offset] = (value shr 24).toByte()
     this[offset + 1] = (value shr 16).toByte()
@@ -433,4 +461,5 @@ fun openAudioPacket(
     key: ByteArray,
     replay: ReplayWindow,
     datagram: ByteArray,
-): Pair<AudioPacketHeader, ByteArray> = AudioPacketCipher(key).use { it.openToBytes(replay, datagram) }
+    expected: AudioPacketFilter? = null,
+): Pair<AudioPacketHeader, ByteArray> = AudioPacketCipher(key).use { it.openToBytes(replay, datagram, expected) }

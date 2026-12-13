@@ -666,6 +666,10 @@ impl WrenUiApp {
     }
 
     fn pairing_modal(&mut self, ctx: &Context, pairing: &PairingStatus) {
+        if let Some(code) = &pairing.verification_code {
+            self.pairing_approval_modal(ctx, code);
+            return;
+        }
         if self
             .pairing_art
             .as_ref()
@@ -736,6 +740,61 @@ impl WrenUiApp {
             self.send(AppCommand::CancelPairing);
         }
     }
+
+    fn pairing_approval_modal(&mut self, ctx: &Context, code: &str) {
+        let controls = self.commands.is_some();
+        let modal = Modal::new(Id::new("wren_pairing_approval_modal"))
+            .backdrop_color(Color32::from_black_alpha(170))
+            .frame(
+                Frame::new()
+                    .fill(theme::SURFACE_ELEVATED)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(288.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("Confirm pairing").size(19.0).strong());
+                    ui.label(theme::secondary(
+                        "Check that this code matches your phone before allowing it to connect.",
+                    ));
+                    Frame::new()
+                        .fill(theme::SURFACE)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(16, 12))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(code).monospace().size(26.0).strong());
+                        });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 8.0) / 2.0;
+                        let cancel = ui
+                            .add_enabled(
+                                controls,
+                                theme::secondary_button("Cancel").min_size(vec2(width, 32.0)),
+                            )
+                            .clicked();
+                        let approve = ui
+                            .add_enabled(
+                                controls,
+                                theme::primary("Codes match").min_size(vec2(width, 32.0)),
+                            )
+                            .clicked();
+                        (approve, cancel)
+                    })
+                    .inner
+                })
+                .inner
+            });
+        let (approve, cancel) = modal.inner;
+        if approve {
+            self.send(AppCommand::ApprovePair(code.to_owned()));
+        } else if cancel || (controls && modal.should_close()) {
+            self.send(AppCommand::CancelPairing);
+        }
+    }
 }
 
 impl eframe::App for WrenUiApp {
@@ -749,6 +808,9 @@ impl eframe::App for WrenUiApp {
             && !self.quitting
             && self.tray.is_some()
         {
+            if state.pairing.is_some() {
+                self.send(AppCommand::CancelPairing);
+            }
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             self.hidden = true;

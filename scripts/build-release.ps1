@@ -28,52 +28,6 @@ function Find-InnoCompiler {
     }
 }
 
-function Test-ApkSigningBlock([string]$ApkPath) {
-    # Detect AGP's v2/v3 signing block if apksigner is unavailable; this is not cryptographic verification.
-    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($ApkPath))
-    try {
-        $stream = $reader.BaseStream
-        $stream.Position = [Math]::Max(0L, $stream.Length - 65557)
-        $tail = $reader.ReadBytes([int]($stream.Length - $stream.Position))
-        for ($i = $tail.Length - 22; $i -ge 0; $i--) {
-            if ([BitConverter]::ToUInt32($tail, $i) -ne 0x06054b50 -or
-                [BitConverter]::ToUInt16($tail, $i + 20) -ne $tail.Length - $i - 22) {
-                continue
-            }
-            $directory = [long][BitConverter]::ToUInt32($tail, $i + 16)
-            if ($directory -lt 32 -or $directory -gt ($stream.Length - $tail.Length + $i)) {
-                return $false
-            }
-            $footer = $directory - 24
-            $stream.Position = $footer
-            $size = $reader.ReadUInt64()
-            if ([Text.Encoding]::ASCII.GetString($reader.ReadBytes(16)) -ne "APK Sig Block 42" -or
-                $size -lt 24 -or $size -gt ($directory - 8)) {
-                return $false
-            }
-            $stream.Position = $directory - 8 - [long]$size
-            if ($reader.ReadUInt64() -ne $size) {
-                return $false
-            }
-            while ($footer - $stream.Position -ge 12) {
-                $length = $reader.ReadUInt64()
-                if ($length -lt 4 -or $length -gt ($footer - $stream.Position)) {
-                    return $false
-                }
-                $id = $reader.ReadUInt32()
-                if ($length -gt 4 -and $id -in @(1896449818, 4031998144L, 462663009)) {
-                    return $true
-                }
-                $stream.Position += [long]$length - 4
-            }
-            return $false
-        }
-        return $false
-    } finally {
-        $reader.Dispose()
-    }
-}
-
 $repo = Split-Path -Parent $PSScriptRoot
 $windowsDir = Join-Path $repo "windows"
 $androidDir = Join-Path $repo "android"
@@ -138,7 +92,7 @@ if (-not $SkipBuild) {
     if (-not $SkipTests) {
         Push-Location $windowsDir
         try {
-            & cargo test --workspace
+            & cargo test --workspace --locked
             if ($LASTEXITCODE -ne 0) {
                 throw "Windows tests failed (exit $LASTEXITCODE)."
             }
@@ -159,7 +113,7 @@ if (-not $SkipBuild) {
 
     Push-Location $windowsDir
     try {
-        & cargo build --release --bin wrenaudio
+        & cargo build --release --bin wrenaudio --locked
         if ($LASTEXITCODE -ne 0) {
             throw "Windows release build failed (exit $LASTEXITCODE)."
         }
@@ -189,16 +143,12 @@ $apksigner = Get-ChildItem -LiteralPath $buildTools -Directory -ErrorAction Sile
     ForEach-Object { Join-Path $_.FullName "apksigner.bat" } |
     Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
     Select-Object -First 1
-if ($apksigner) {
-    & $apksigner verify --verbose $apk
-    if ($LASTEXITCODE -ne 0) {
-        throw "Android release APK signature verification failed (exit $LASTEXITCODE)."
-    }
-} else {
-    if (-not (Test-ApkSigningBlock $apk)) {
-        throw "Android release APK is unsigned or has no recognizable APK signing block."
-    }
-    Write-Warning "apksigner.bat was not found; the APK signing block was detected but not cryptographically verified."
+if (-not $apksigner) {
+    throw "apksigner.bat was not found under $buildTools. Install Android SDK Build-Tools to verify the release APK."
+}
+& $apksigner verify --min-sdk-version 29 --verbose $apk
+if ($LASTEXITCODE -ne 0) {
+    throw "Android release APK signature verification failed (exit $LASTEXITCODE)."
 }
 
 $targetDir = $env:CARGO_TARGET_DIR

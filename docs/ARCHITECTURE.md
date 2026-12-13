@@ -11,14 +11,14 @@
 
 - **Virtual Mic Path (Phone → Windows):**
   - Windows apps open the virtual cable capture endpoint (e.g., `CABLE-A Output`).
-  - `ActivityMonitor` watches `IAudioSessionManager2` (`IAudioSessionNotification` + `IAudioSessionEvents`) on that capture endpoint.
+  - The monitor enumerates capture sessions with `IAudioSessionManager2`. Session creation and endpoint changes wake it early. Polling also catches activity changes in existing sessions.
   - When any external app enters `AudioSessionStateActive`, WrenAudio sends `StartMic` to the phone and opens a low-latency WASAPI render stream on `CABLE-A Input`.
   - When all external capture sessions go inactive for the configured grace period (default `2.0 s`), WrenAudio closes the WASAPI render stream and sends `StopMic`.
 - **Virtual Speaker Path (Windows → Phone):**
   - Windows apps play to the virtual cable render endpoint (e.g., `CABLE-B Input`).
   - `ActivityMonitor` watches `IAudioSessionManager2`, `IAudioMeterInformation` (peak > `-65 dBFS`), and `IAudioEndpointVolumeCallback`.
   - Active non-silent playback triggers `StartSpeaker` and opens a low-latency WASAPI capture stream on `CABLE-B Output` (or loopback on `CABLE-B Input`).
-  - Volume/mute changes on Windows immediately propagate `SetSpeakerVolume` to the phone; `4.0 s` of silence triggers `StopSpeaker`.
+  - When volume sync is enabled, Windows sends `SetSpeakerVolume` to the phone. The default silence timeout is four seconds.
 
 ## Android Power & Smart Audio Profile Lifecycle (`android/`)
 
@@ -32,11 +32,11 @@
 
 ### Active Streaming (`MicOnly` / `SpeakerOnly` / `FullDuplexAec`)
 - On `StartMic` or `StartSpeaker`:
-  - Acquires `PARTIAL_WAKE_LOCK` + `WifiManager.WIFI_MODE_FULL_LOW_LATENCY` (cutting Wi-Fi power-save latency spikes from ~100 ms down to ~2 ms).
+  - Acquires `PARTIAL_WAKE_LOCK` and requests `WifiManager.WIFI_MODE_FULL_LOW_LATENCY`. The effect of the Wi-Fi request depends on the device and power state.
   - Initializes only the requested Oboe stream(s) and `libopus` instance(s).
   - **Smart Profile Switching:**
     - `SpeakerOnly`: `AudioManager.MODE_NORMAL`, Oboe `Usage::Media`, stereo 48 kHz.
-    - `MicOnly`: Oboe `InputPreset::VoiceCommunication` (if noise suppression enabled) or `InputPreset::Unprocessed`, mono 48 kHz.
-    - `FullDuplexAec`: `AudioManager.MODE_IN_COMMUNICATION`, Oboe `Usage::VoiceCommunication` + `InputPreset::VoiceCommunication` to engage Android HAL hardware Acoustic Echo Cancellation (AEC) and automatic headset/speakerphone routing.
+    - `MicOnly` uses Oboe `InputPreset::Generic` at 48 kHz mono. Windows handles the noise gate and optional RNNoise processing.
+    - `FullDuplexAec` uses Oboe `Usage::VoiceCommunication` for output. It requests `InputPreset::VoiceCommunication` for input when both devices enable suppression, otherwise `Generic`. Echo cancellation depends on the device. WrenAudio takes control of communication routing only if the current mode is normal.
 - On `StopMic` / `StopSpeaker` returning both streams to `Idle`:
   - Closes Oboe streams, frees native buffers, resets `AudioManager.MODE_NORMAL`, and immediately releases both `WakeLock` and `WIFI_MODE_FULL_LOW_LATENCY`.

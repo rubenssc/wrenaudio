@@ -1,5 +1,6 @@
 package dev.wrenaudio.app.ui
 
+import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -112,7 +113,12 @@ fun SettingsScreen(
             SettingToggle(WrenIcons.VolumeUp, "Match PC volume", "Phone volume follows your PC.",
                 preferences.syncVolume) { enabled -> onChange { it.copy(syncVolume = enabled) } }
             InsetDivider()
-            SettingToggle(WrenIcons.RestartAlt, "Start automatically", "Turn on after the phone restarts.",
+            val (restartTitle, restartSubtitle) = if (Build.VERSION.SDK_INT >= 30) {
+                "Resume after restart" to "Tap the notification to start standby."
+            } else {
+                "Start automatically" to "Turn on after the phone restarts."
+            }
+            SettingToggle(WrenIcons.RestartAlt, restartTitle, restartSubtitle,
                 preferences.autoStartOnBoot) { enabled -> onChange { it.copy(autoStartOnBoot = enabled) } }
             InsetDivider()
             ListRow(WrenIcons.BatteryAlert, "Background activity", trailing = {

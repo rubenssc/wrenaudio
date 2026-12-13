@@ -19,10 +19,12 @@ import dev.wrenaudio.app.protocol.CodecPreset
 import dev.wrenaudio.app.service.ConnectionPhase
 import dev.wrenaudio.app.service.HandshakeRejectedException
 import dev.wrenaudio.app.service.PairingClient
+import dev.wrenaudio.app.service.PairingOutcome
 import dev.wrenaudio.app.service.StandbyService
 import dev.wrenaudio.app.service.StandbySnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -42,9 +44,12 @@ data class PairingUiState(
     val visible: Boolean = false,
     val tab: PairingTab = PairingTab.Scan,
     val connecting: Boolean = false,
+    val verificationCode: String? = null,
+    val awaitingPhoneConfirmation: Boolean = false,
     val error: String? = null,
 ) {
-    val scanning: Boolean get() = visible && tab == PairingTab.Scan && !connecting && error == null
+    val scanning: Boolean
+        get() = visible && tab == PairingTab.Scan && !connecting && !awaitingPhoneConfirmation && error == null
 }
 
 @Immutable
@@ -84,6 +89,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ui.copy(standby = service)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), local.value)
     private var startAfterPermission = false
+    private var pairingAttemptId = 0L
+    private var pairingJob: Job? = null
+    private var manualSaveJob: Job? = null
+    private var pendingManualPc: PairedPc? = null
 
     init {
         refreshSystemHealth(application)
@@ -165,14 +174,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openPairing() = local.update {
-        it.copy(pairing = PairingUiState(visible = true), manualPairing = ManualPairingInput())
+    fun openPairing() {
+        pairingAttemptId++
+        pairingJob?.cancel()
+        pairingJob = null
+        manualSaveJob?.cancel()
+        manualSaveJob = null
+        pendingManualPc = null
+        local.update {
+            it.copy(pairing = PairingUiState(visible = true), manualPairing = ManualPairingInput())
+        }
     }
-    fun closePairing() = local.update {
-        if (it.pairing.connecting) it else it.copy(pairing = PairingUiState(), manualPairing = ManualPairingInput())
+
+    fun closePairing() {
+        pairingAttemptId++
+        pairingJob?.cancel()
+        pairingJob = null
+        manualSaveJob?.cancel()
+        manualSaveJob = null
+        pendingManualPc = null
+        local.update {
+            it.copy(pairing = PairingUiState(), manualPairing = ManualPairingInput())
+        }
     }
+
     fun choosePairingTab(tab: PairingTab) = local.update {
-        if (it.pairing.connecting) it else it.copy(pairing = it.pairing.copy(tab = tab, error = null))
+        if (it.pairing.connecting || it.pairing.awaitingPhoneConfirmation) it
+        else it.copy(pairing = it.pairing.copy(tab = tab, error = null))
     }
     fun retryScanning() = choosePairingTab(PairingTab.Scan)
     fun cameraUnavailable() = pairingError("The camera is unavailable. Try again or use manual pairing.")
@@ -181,7 +209,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pairWithQrUri(uri: String) {
         if (!local.value.pairing.scanning) return
-        pair { pairing.pair(uri, Build.MODEL) }
+        pair { onCode -> pairing.pair(uri, Build.MODEL, onVerificationCode = onCode) }
     }
 
     fun pairManually(ip: String, port: String, pin: String) {
@@ -192,16 +220,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pairingError("Enter a host, a valid port, and a six-digit PIN.")
             return
         }
-        pair { pairing.pair(host, number, pin, host, Build.MODEL, manualHost = host) }
+        pair { onCode ->
+            pairing.pair(host, number, pin, host, Build.MODEL, manualHost = host, onVerificationCode = onCode)
+        }
     }
 
-    private fun pair(block: suspend () -> PairedPc) {
-        if (!local.value.pairing.visible || local.value.pairing.connecting) return
-        local.update { it.copy(pairing = it.pairing.copy(connecting = true, error = null)) }
-        viewModelScope.launch {
+    fun confirmManualPairing() {
+        if (manualSaveJob?.isActive == true) return
+        val pc = pendingManualPc ?: return
+        val attemptId = pairingAttemptId
+        pendingManualPc = null
+        manualSaveJob = viewModelScope.launch {
             try {
-                val pc = block()
-                val saved = withContext(storeDispatcher) { pcs.list() }
+                val saved = withContext(storeDispatcher) {
+                    pcs.upsert(pc)
+                    pcs.list()
+                }
+                if (pairingAttemptId != attemptId) return@launch
                 local.update {
                     it.copy(pairedPcs = saved, pairing = PairingUiState(), manualPairing = ManualPairingInput(), tab = MainTab.Devices)
                 }
@@ -209,16 +244,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 eventsChannel.trySend(UiEvent.Snackbar("Paired with ${pc.name}"))
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: HandshakeRejectedException) {
-                pairingError(e.message ?: "Pairing was rejected by the PC.")
             } catch (_: Exception) {
-                pairingError("Pairing failed. Check the address and PIN, or scan a fresh QR code.")
+                if (pairingAttemptId == attemptId) {
+                    pairingError("Could not save the paired PC.")
+                }
+            } finally {
+                if (pairingAttemptId == attemptId) {
+                    manualSaveJob = null
+                }
             }
         }
     }
 
-    private fun pairingError(error: String) =
-        local.update { it.copy(pairing = it.pairing.copy(connecting = false, error = error)) }
+    private fun pair(block: suspend ((String) -> Unit) -> PairingOutcome) {
+        if (!local.value.pairing.visible || local.value.pairing.connecting || local.value.pairing.awaitingPhoneConfirmation) return
+        val attemptId = ++pairingAttemptId
+        pendingManualPc = null
+        local.update {
+            it.copy(pairing = it.pairing.copy(connecting = true, verificationCode = null, awaitingPhoneConfirmation = false, error = null))
+        }
+        pairingJob = viewModelScope.launch {
+            try {
+                val outcome = block { code ->
+                    local.update { state ->
+                        if (pairingAttemptId == attemptId && state.pairing.visible && state.pairing.connecting) {
+                            state.copy(pairing = state.pairing.copy(verificationCode = code))
+                        } else state
+                    }
+                }
+                if (pairingAttemptId != attemptId) return@launch
+                if (outcome.persisted) {
+                    val saved = withContext(storeDispatcher) { pcs.list() }
+                    if (pairingAttemptId != attemptId) return@launch
+                    local.update {
+                        it.copy(pairedPcs = saved, pairing = PairingUiState(), manualPairing = ManualPairingInput(), tab = MainTab.Devices)
+                    }
+                    sendAction(getApplication(), StandbyService.ACTION_RELOAD_CONFIG, true)
+                    eventsChannel.trySend(UiEvent.Snackbar("Paired with ${outcome.pc.name}"))
+                } else {
+                    pendingManualPc = outcome.pc
+                    local.update {
+                        it.copy(
+                            pairing = it.pairing.copy(
+                                connecting = false,
+                                verificationCode = outcome.verificationCode,
+                                awaitingPhoneConfirmation = true,
+                                error = null,
+                            )
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HandshakeRejectedException) {
+                if (pairingAttemptId == attemptId) {
+                    pairingError(e.message ?: "Pairing was rejected by the PC.")
+                }
+            } catch (_: Exception) {
+                if (pairingAttemptId == attemptId) {
+                    pairingError("Pairing failed. Check the address and PIN, or scan a fresh QR code.")
+                }
+            } finally {
+                if (pairingAttemptId == attemptId) {
+                    pairingJob = null
+                }
+            }
+        }
+    }
+
+    private fun pairingError(error: String) {
+        pendingManualPc = null
+        local.update {
+            it.copy(
+                pairing = it.pairing.copy(
+                    connecting = false,
+                    verificationCode = null,
+                    awaitingPhoneConfirmation = false,
+                    error = error,
+                )
+            )
+        }
+    }
 
     fun removePairedPc(id: String) = editPcs { pcs.remove(id) }
 

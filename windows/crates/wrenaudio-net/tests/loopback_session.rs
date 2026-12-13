@@ -12,11 +12,12 @@ use tokio::{
 };
 use wrenaudio_audio::{InMemoryMockBackend, MicProcessor};
 use wrenaudio_net::{
-    AppCommand, AppConfig, ConnectionStatus, OverrideMode, RuntimeSnapshot, WrenServer,
+    pair_verification_code, AppCommand, AppConfig, ConnectionStatus, OverrideMode, RuntimeSnapshot,
+    WrenServer,
 };
 use wrenaudio_protocol::{
-    decode_handshake_frame, encode_handshake_frame, open_audio_packet, seal_audio_packet,
-    AudioPacketHeader, AuthResp, CodecPreset, ControlCipher, ControlMessage,
+    compute_pair_transcript, decode_handshake_frame, encode_handshake_frame, open_audio_packet,
+    seal_audio_packet, AudioPacketHeader, AuthResp, CodecPreset, ControlCipher, ControlMessage,
     HandshakeFrameKind as Kind, IdentityKeypair, PairResp, PairResult, PairingHandshake,
     PairingUri, ReplayWindow, SessionHandshake,
 };
@@ -123,16 +124,156 @@ async fn pairing_auth_and_on_demand_mic() {
         .parse()
         .unwrap();
     assert_eq!(uri.pk, pc_pk);
-    let mut pairing = TcpStream::connect(server.tcp_addr()).await.unwrap();
+
+    // First pairing attempt is cancelled on PC -> must NOT trust the phone.
+    let mut cancelled_pairing = TcpStream::connect(server.tcp_addr()).await.unwrap();
     let (client, init) =
         PairingHandshake::phone_start(&phone, "Loopback phone".into(), &uri.pin, Some(uri.pk))
             .unwrap();
+    send(&mut cancelled_pairing, Kind::PairInit, &init).await;
+    let response: PairResp = read(&mut cancelled_pairing, Kind::PairResp).await;
+    let (_, confirmation) = client.confirm(&response).unwrap();
+    let expected_code = pair_verification_code(&compute_pair_transcript(
+        &init.phone_ed25519_pk,
+        &response.pc_ed25519_pk,
+        &init.phone_x25519_eph,
+        &response.pc_x25519_eph,
+        &init.phone_nonce_16b,
+        &response.pc_nonce_16b,
+    ));
+    send(&mut cancelled_pairing, Kind::PairConfirm, &confirmation).await;
+    wait_until(&mut state, |s| {
+        s.pairing
+            .as_ref()
+            .and_then(|p| p.verification_code.as_deref())
+            == Some(expected_code.as_str())
+    })
+    .await;
+    // Must not silently trust before local approval.
+    assert!(state.borrow().config.paired_phones.is_empty());
+    commands.send(AppCommand::CancelPairing).await.unwrap();
+    let cancel_err: serde_json::Value = read(&mut cancelled_pairing, Kind::Error).await;
+    assert_eq!(cancel_err["error"], "PairingRejected");
+    wait_until(&mut state, |s| s.pairing.is_none()).await;
+    assert!(state.borrow().config.paired_phones.is_empty());
+    drop(cancelled_pairing);
+
+    // Peer disconnects while pending approval -> pending clears and no trust is persisted.
+    commands.send(AppCommand::StartPairing).await.unwrap();
+    wait_until(&mut state, |s| s.pairing.is_some()).await;
+    let uri: PairingUri = state
+        .borrow()
+        .pairing
+        .as_ref()
+        .unwrap()
+        .uri
+        .parse()
+        .unwrap();
+    let mut dropped_pairing = TcpStream::connect(server.tcp_addr()).await.unwrap();
+    let (client, init) = PairingHandshake::phone_start(
+        &phone,
+        "Phone\r\n\u{202E}evil".into(),
+        &uri.pin,
+        Some(uri.pk),
+    )
+    .unwrap();
+    send(&mut dropped_pairing, Kind::PairInit, &init).await;
+    let response: PairResp = read(&mut dropped_pairing, Kind::PairResp).await;
+    let (_, confirmation) = client.confirm(&response).unwrap();
+    let dropped_code = pair_verification_code(&compute_pair_transcript(
+        &init.phone_ed25519_pk,
+        &response.pc_ed25519_pk,
+        &init.phone_x25519_eph,
+        &response.pc_x25519_eph,
+        &init.phone_nonce_16b,
+        &response.pc_nonce_16b,
+    ));
+    send(&mut dropped_pairing, Kind::PairConfirm, &confirmation).await;
+    wait_until(&mut state, |s| {
+        s.pairing
+            .as_ref()
+            .and_then(|p| p.verification_code.as_deref())
+            == Some(dropped_code.as_str())
+    })
+    .await;
+    drop(dropped_pairing);
+    wait_until(&mut state, |s| {
+        s.pairing
+            .as_ref()
+            .is_some_and(|p| p.verification_code.is_none())
+    })
+    .await;
+    commands
+        .send(AppCommand::ApprovePair(dropped_code))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(state.borrow().config.paired_phones.is_empty());
+
+    // Final pairing attempt: mismatched approval ignored, exact code approves and sanitizes peer name.
+    let mut pairing = TcpStream::connect(server.tcp_addr()).await.unwrap();
+    let (client, init) = PairingHandshake::phone_start(
+        &phone,
+        "Loopback\n\u{202E} phone".into(),
+        &uri.pin,
+        Some(uri.pk),
+    )
+    .unwrap();
     send(&mut pairing, Kind::PairInit, &init).await;
     let response: PairResp = read(&mut pairing, Kind::PairResp).await;
     let (pending, confirmation) = client.confirm(&response).unwrap();
+    let expected_code = pair_verification_code(&compute_pair_transcript(
+        &init.phone_ed25519_pk,
+        &response.pc_ed25519_pk,
+        &init.phone_x25519_eph,
+        &response.pc_x25519_eph,
+        &init.phone_nonce_16b,
+        &response.pc_nonce_16b,
+    ));
     send(&mut pairing, Kind::PairConfirm, &confirmation).await;
+    wait_until(&mut state, |s| {
+        s.pairing
+            .as_ref()
+            .and_then(|p| p.verification_code.as_deref())
+            == Some(expected_code.as_str())
+    })
+    .await;
+    assert!(state.borrow().config.paired_phones.is_empty());
+    // Guaranteed-different code is ignored and leaves pending approval active.
+    let wrong_code = if expected_code == "0000 0000 0000" {
+        "FFFF FFFF FFFF"
+    } else {
+        "0000 0000 0000"
+    };
+    commands
+        .send(AppCommand::ApprovePair(wrong_code.into()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(state.borrow().config.paired_phones.is_empty());
+    assert_eq!(
+        state
+            .borrow()
+            .pairing
+            .as_ref()
+            .and_then(|p| p.verification_code.as_deref()),
+        Some(expected_code.as_str())
+    );
+    // Exact code approves and completes pairing.
+    commands
+        .send(AppCommand::ApprovePair(expected_code))
+        .await
+        .unwrap();
     let result: PairResult = read(&mut pairing, Kind::PairResult).await;
     assert_eq!(pending.finish(&result).unwrap(), pc_pk);
+    wait_until(&mut state, |s| {
+        s.pairing.is_none() && s.config.paired_phones.len() == 1
+    })
+    .await;
+    assert_eq!(
+        state.borrow().config.paired_phones[0].name,
+        "Loopback phone"
+    );
     drop(pairing);
 
     let mut tcp = TcpStream::connect(server.tcp_addr()).await.unwrap();

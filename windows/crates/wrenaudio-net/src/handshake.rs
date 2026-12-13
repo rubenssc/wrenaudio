@@ -1,5 +1,5 @@
 use crate::{
-    server::{Internal, PairOffer, PendingSession},
+    server::{pair_verification_code, Internal, PairOffer, PendingSession, PAIR_APPROVAL_TIMEOUT},
     NetError, PairedPhone,
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -10,12 +10,13 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 use wrenaudio_protocol::{
-    decode_handshake_frame, encode_handshake_frame, AuthFinish, AuthInit, ControlCipher,
-    ControlMessage, HandshakeFrameKind as Kind, IdentityKeypair, PairConfirm, PairInit,
-    PairingHandshake, ProtocolError, SessionHandshake,
+    compute_pair_transcript, decode_handshake_frame, encode_handshake_frame, AuthFinish, AuthInit,
+    ControlCipher, ControlMessage, HandshakeFrameKind as Kind, IdentityKeypair, PairConfirm,
+    PairInit, PairingHandshake, ProtocolError, SessionHandshake,
 };
 
 const MAX_FRAME: usize = 16_384;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 
 async fn read_frame<R: AsyncRead + Unpin, const N: usize>(
     reader: &mut R,
@@ -63,34 +64,123 @@ async fn query<T>(
     response.await.map_err(|_| NetError::Closed)
 }
 
+fn sanitize_peer_name(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200E}'
+                        | '\u{200F}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+        })
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        "Phone".into()
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
 async fn pair(
     stream: &mut TcpStream,
     body: &[u8],
     identity: &IdentityKeypair,
     bus: &mpsc::Sender<Internal>,
+    deadline: tokio::time::Instant,
 ) -> Result<(), NetError> {
-    let init: PairInit = serde_json::from_slice(body)?;
-    let Some(PairOffer { nonce, pin, name }) = query(bus, Internal::PairOffer).await? else {
-        send(
-            stream,
-            Kind::Error,
-            &serde_json::json!({ "error": "PairingUnavailable" }),
-        )
-        .await?;
-        return Err(NetError::PairingUnavailable);
-    };
-    let (state, response) = PairingHandshake::pc_respond(identity, name, &pin, &init)?;
-    send(stream, Kind::PairResp, &response).await?;
-    let confirm: PairConfirm = read(stream, Kind::PairConfirm).await?;
-    let (phone_key, result) = state.finish(&confirm)?;
-    let phone = PairedPhone::from_key(phone_key, init.phone_name.chars().take(64).collect());
-    query(bus, |reply| Internal::CommitPair {
+    let (nonce, phone, verification_code, result) = tokio::time::timeout_at(deadline, async {
+        let init: PairInit = serde_json::from_slice(body)?;
+        let Some(PairOffer { nonce, pin, name }) = query(bus, Internal::PairOffer).await? else {
+            send(
+                stream,
+                Kind::Error,
+                &serde_json::json!({ "error": "PairingUnavailable" }),
+            )
+            .await?;
+            return Err(NetError::PairingUnavailable);
+        };
+        let (state, response) = PairingHandshake::pc_respond(identity, name, &pin, &init)?;
+        send(stream, Kind::PairResp, &response).await?;
+        let confirm: PairConfirm = read(stream, Kind::PairConfirm).await?;
+        let (phone_key, result) = state.finish(&confirm)?;
+        let transcript = compute_pair_transcript(
+            &init.phone_ed25519_pk,
+            &identity.public_key(),
+            &init.phone_x25519_eph,
+            &response.pc_x25519_eph,
+            &init.phone_nonce_16b,
+            &response.pc_nonce_16b,
+        );
+        let verification_code = pair_verification_code(&transcript);
+        let phone = PairedPhone::from_key(phone_key, sanitize_peer_name(&init.phone_name));
+        Ok::<_, NetError>((nonce, phone, verification_code, result))
+    })
+    .await
+    .map_err(|_| NetError::Timeout)??;
+
+    let (reply, mut response) = oneshot::channel();
+    bus.send(Internal::CommitPair {
         nonce,
         phone,
+        verification_code,
         reply,
     })
-    .await??;
-    send(stream, Kind::PairResult, &result).await
+    .await
+    .map_err(|_| NetError::Closed)?;
+
+    let mut peek = [0_u8; 1];
+    let approved = tokio::time::timeout(PAIR_APPROVAL_TIMEOUT, async {
+        tokio::select! {
+            decision = &mut response => match decision {
+                Ok(outcome) => outcome,
+                Err(_) => Err(NetError::PairingUnavailable),
+            },
+            _ = stream.read(&mut peek) => Err(NetError::Closed),
+        }
+    })
+    .await;
+
+    match approved {
+        Ok(Ok(())) => {
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, send(stream, Kind::PairResult, &result))
+                .await
+                .map_err(|_| NetError::Timeout)?
+        }
+        Ok(Err(NetError::Closed)) => Err(NetError::Closed),
+        Ok(Err(error)) => {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                send(
+                    stream,
+                    Kind::Error,
+                    &serde_json::json!({ "error": "PairingRejected" }),
+                ),
+            )
+            .await;
+            Err(error)
+        }
+        Err(_) => {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                send(
+                    stream,
+                    Kind::Error,
+                    &serde_json::json!({ "error": "PairingTimeout" }),
+                ),
+            )
+            .await;
+            Err(NetError::Timeout)
+        }
+    }
 }
 
 pub(crate) async fn serve(
@@ -100,15 +190,22 @@ pub(crate) async fn serve(
     udp_port: u16,
     bus: mpsc::Sender<Internal>,
 ) {
-    let result = tokio::time::timeout(Duration::from_secs(12), async {
+    let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
+    let initial = tokio::time::timeout_at(deadline, async {
         // Without a direct socket2 dependency, idle liveness is checked by the
         // actor's 45-second Ping; authenticated reconnects replace stale sockets.
         stream.set_nodelay(true)?;
         let frame = read_frame::<_, 8>(&mut stream, 4).await?;
-        let (kind, body) = decode_handshake_frame(&frame)?;
-        match kind {
-            Kind::PairInit => pair(&mut stream, body, &identity, &bus).await,
-            Kind::AuthInit => {
+        Ok::<_, NetError>(frame)
+    })
+    .await;
+    let result = match initial {
+        Err(_) => Err(NetError::Timeout),
+        Ok(Err(error)) => Err(error),
+        Ok(Ok(frame)) => match decode_handshake_frame(&frame) {
+            Err(error) => Err(error.into()),
+            Ok((Kind::PairInit, body)) => pair(&mut stream, body, &identity, &bus, deadline).await,
+            Ok((Kind::AuthInit, body)) => tokio::time::timeout_at(deadline, async {
                 let init: AuthInit = serde_json::from_slice(body)?;
                 let allowed =
                     query(&bus, |reply| Internal::Lookup(init.phone_ed25519_pk, reply)).await?;
@@ -135,15 +232,16 @@ pub(crate) async fn serve(
                 })))
                 .await
                 .map_err(|_| NetError::Closed)
-            }
-            _ => Err(ProtocolError::InvalidPacket.into()),
-        }
-    })
-    .await;
+            })
+            .await
+            .unwrap_or(Err(NetError::Timeout)),
+            Ok(_) => Err(ProtocolError::InvalidPacket.into()),
+        },
+    };
     match result {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => tracing::debug!(%error, %remote, "handshake ended"),
-        Err(_) => tracing::debug!(%remote, "handshake timed out"),
+        Ok(()) => {}
+        Err(NetError::Timeout) => tracing::debug!(%remote, "handshake timed out"),
+        Err(error) => tracing::debug!(%error, %remote, "handshake ended"),
     }
 }
 

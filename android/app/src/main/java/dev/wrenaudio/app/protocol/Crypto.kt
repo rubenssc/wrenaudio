@@ -64,6 +64,20 @@ private fun transcript(label: String, vararg inputs: ByteArray): ByteArray {
     return hash.digest()
 }
 
+private const val PAIR_CODE_HEX = "0123456789ABCDEF"
+
+fun formatPairVerificationCode(transcript: ByteArray): String {
+    checkProtocol(transcript.size == 32)
+    return buildString(14) {
+        for (i in 0 until 6) {
+            if (i == 2 || i == 4) append(' ')
+            val b = transcript[i].toInt() and 0xff
+            append(PAIR_CODE_HEX[b ushr 4])
+            append(PAIR_CODE_HEX[b and 0x0f])
+        }
+    }
+}
+
 fun computePairTranscript(
     phonePk: ByteArray, pcPk: ByteArray, phoneEph: ByteArray, pcEph: ByteArray,
     phoneNonce: ByteArray, pcNonce: ByteArray,
@@ -421,29 +435,36 @@ class AudioPacketCipher(key: ByteArray) : AutoCloseable {
 
     /** Supply the replay window for the expected direction and stream ID. */
     fun open(
-        replay: ReplayWindow, datagram: ByteArray, datagramLength: Int = datagram.size, out: ByteArray,
+        replay: ReplayWindow,
+        datagram: ByteArray,
+        datagramLength: Int = datagram.size,
+        out: ByteArray,
+        expected: AudioPacketFilter? = null,
     ): Pair<AudioPacketHeader, Int> {
         checkProtocol(datagramLength in AUDIO_OVERHEAD..datagram.size)
         val header = AudioPacketHeader.decode(datagram)
+        if (expected != null) {
+            checkProtocol(expected.matches(header))
+        }
         val seq = header.seq.toULong()
         replay.check(seq)
-        val expected = datagramLength - AUDIO_OVERHEAD
-        checkProtocol(out.size >= expected)
+        val expectedLength = datagramLength - AUDIO_OVERHEAD
+        checkProtocol(out.size >= expectedLength)
         val key = packetKey()
         val written = try {
             val current = cipherFor(Cipher.DECRYPT_MODE, key, header)
             current.updateAAD(datagram, 0, AudioPacketHeader.SIZE)
             current.doFinal(datagram, AudioPacketHeader.SIZE, datagramLength - AudioPacketHeader.SIZE, out, 0)
         } catch (e: GeneralSecurityException) {
-            out.fill(0, 0, expected)
+            out.fill(0, 0, expectedLength)
             throw ProtocolException(ProtocolError.DecryptionFailed, e)
         }
         try {
-            checkProtocol(written == expected)
+            checkProtocol(written == expectedLength)
             header.validate(written)
             replay.accept(seq)
         } catch (e: ProtocolException) {
-            out.fill(0, 0, expected)
+            out.fill(0, 0, expectedLength)
             throw e
         }
         return header to written
@@ -454,10 +475,14 @@ class AudioPacketCipher(key: ByteArray) : AutoCloseable {
         return ByteArray(AUDIO_OVERHEAD + plaintext.size).also { seal(header, plaintext, out = it) }
     }
 
-    fun openToBytes(replay: ReplayWindow, datagram: ByteArray): Pair<AudioPacketHeader, ByteArray> {
+    fun openToBytes(
+        replay: ReplayWindow,
+        datagram: ByteArray,
+        expected: AudioPacketFilter? = null,
+    ): Pair<AudioPacketHeader, ByteArray> {
         checkProtocol(datagram.size >= AUDIO_OVERHEAD)
         val plaintext = ByteArray(datagram.size - AUDIO_OVERHEAD)
-        val (header) = open(replay, datagram, out = plaintext)
+        val (header) = open(replay, datagram, out = plaintext, expected = expected)
         return header to plaintext
     }
 

@@ -12,7 +12,7 @@ import dev.wrenaudio.app.data.PreferencesStore
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED || !PreferencesStore(context).load().autoStartOnBoot) return
-        if (Build.VERSION.SDK_INT >= 34 || ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 30 || ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED) {
             StandbyService.postResumeNotification(context)
         } else {

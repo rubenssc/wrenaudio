@@ -127,7 +127,6 @@ void AudioEngine::setMicGain(float db) {
                 std::memory_order_relaxed);
 }
 
-void AudioEngine::setMicNoiseGate(float) {} // Windows owns the audible noise gate.
 
 void AudioEngine::setSpeakerGain(float gain) {
     speakerGain_.store(std::isfinite(gain) ? std::clamp(gain, 0.f, 1.f) : 1.f,

@@ -23,6 +23,14 @@ use wrenaudio_audio::{
 use wrenaudio_protocol::{ControlCipher, ControlMessage, IdentityKeypair, PairingUri, SessionKeys};
 
 const PAIR_LIFETIME: Duration = Duration::from_secs(120);
+pub(crate) const PAIR_APPROVAL_TIMEOUT: Duration = Duration::from_secs(45);
+
+pub fn pair_verification_code(transcript: &[u8; 32]) -> String {
+    format!(
+        "{:02X}{:02X} {:02X}{:02X} {:02X}{:02X}",
+        transcript[0], transcript[1], transcript[2], transcript[3], transcript[4], transcript[5]
+    )
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ConnectionStatus {
@@ -40,6 +48,7 @@ pub struct PairingStatus {
     pub uri: String,
     pub pin: String,
     pub remaining_seconds: u64,
+    pub verification_code: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,6 +122,7 @@ impl RuntimeSnapshot {
 #[derive(Debug)]
 pub enum AppCommand {
     StartPairing,
+    ApprovePair(String),
     CancelPairing,
     SetMicOverride(OverrideMode),
     SetSpeakerOverride(OverrideMode),
@@ -233,6 +243,7 @@ impl WrenServer {
             activity_tx,
             activity_rx,
             monitor: None,
+            monitored: (None, None),
             advertising: None,
             pairing: None,
             connection: None,
@@ -294,11 +305,19 @@ pub(crate) struct PairOffer {
     pub name: String,
 }
 
+struct PendingPairApproval {
+    phone: PairedPhone,
+    verification_code: String,
+    deadline: Instant,
+    reply: oneshot::Sender<Result<(), NetError>>,
+}
+
 struct PairLease {
     offer: PairOffer,
     uri: String,
     expires: Instant,
     attempts: u8,
+    pending: Option<PendingPairApproval>,
 }
 
 pub(crate) struct PendingSession {
@@ -314,6 +333,7 @@ pub(crate) enum Internal {
     CommitPair {
         nonce: u64,
         phone: PairedPhone,
+        verification_code: String,
         reply: oneshot::Sender<Result<(), NetError>>,
     },
     Lookup([u8; 32], oneshot::Sender<bool>),
@@ -543,6 +563,7 @@ struct Actor {
     activity_tx: crossbeam_channel::Sender<StreamActivityEvent>,
     activity_rx: crossbeam_channel::Receiver<StreamActivityEvent>,
     monitor: Option<ActivityMonitorHandle>,
+    monitored: (Option<String>, Option<String>),
     advertising: Option<DiscoveryAdvertiser>,
     pairing: Option<PairLease>,
     connection: Option<Connection>,
@@ -668,17 +689,27 @@ impl Actor {
         let cfg = &self.snapshot.config;
         let routes = self.routes();
         let (mic, speaker) = routes.monitored_endpoints();
+        let next_mic = mic.map(str::to_owned);
+        let next_speaker = speaker.map(str::to_owned);
         let config = ActivityMonitorConfig {
-            mic_capture_endpoint_id: mic.map(str::to_owned),
-            speaker_render_endpoint_id: speaker.map(str::to_owned),
+            mic_capture_endpoint_id: next_mic.clone(),
+            speaker_render_endpoint_id: next_speaker.clone(),
             mic_release_grace_ms: cfg.mic_idle_timeout_ms,
             speaker_silence_timeout_ms: cfg.speaker_idle_timeout_ms,
             ..ActivityMonitorConfig::default()
         };
-        match self
+        let started = self
             .backend
-            .start_activity_monitor(config, self.activity_tx.clone())
-        {
+            .start_activity_monitor(config, self.activity_tx.clone());
+        let ok = started.is_ok();
+        reconcile_monitor_demand(
+            &mut self.monitored,
+            (next_mic, next_speaker),
+            ok,
+            &mut self.mic_demand,
+            &mut self.speaker_demand,
+        );
+        match started {
             Ok(monitor) => self.monitor = Some(monitor),
             Err(error) => self.snapshot.last_error = Some(error.to_string()),
         }
@@ -711,6 +742,10 @@ impl Actor {
                 uri: lease.uri.clone(),
                 pin: lease.offer.pin.clone(),
                 remaining_seconds: ttl.as_millis().div_ceil(1000) as u64,
+                verification_code: lease
+                    .pending
+                    .as_ref()
+                    .map(|pending| pending.verification_code.clone()),
             }
         });
         self.snapshot.mic_active = self.connection.as_ref().is_some_and(|c| c.mic_id.is_some());
@@ -784,6 +819,7 @@ impl Actor {
             },
             expires: Instant::now() + PAIR_LIFETIME,
             attempts: 0,
+            pending: None,
         });
     }
 
@@ -816,6 +852,39 @@ impl Actor {
     async fn on_command(&mut self, command: AppCommand) -> Result<(), NetError> {
         if matches!(command, AppCommand::StartPairing) {
             self.new_pairing();
+            return Ok(());
+        }
+        if let AppCommand::ApprovePair(code) = command {
+            let now = Instant::now();
+            let Some(lease) = self.pairing.as_mut() else {
+                return Ok(());
+            };
+            if now >= lease.expires {
+                self.pairing = None;
+                return Ok(());
+            }
+            let Some(pending) = lease.pending.as_ref() else {
+                return Ok(());
+            };
+            if now >= pending.deadline || pending.reply.is_closed() {
+                lease.pending = None;
+                return Ok(());
+            }
+            if pending.verification_code != code {
+                return Ok(());
+            }
+            let Some(pending) = lease.pending.take() else {
+                return Ok(());
+            };
+            let mut next = self.snapshot.config.clone();
+            next.paired_phones
+                .retain(|existing| existing.id != pending.phone.id);
+            next.paired_phones.push(pending.phone);
+            let result = self.save(next);
+            if result.is_ok() {
+                self.pairing = None;
+            }
+            let _ = pending.reply.send(result);
             return Ok(());
         }
         if matches!(command, AppCommand::CancelPairing) {
@@ -929,8 +998,12 @@ impl Actor {
                     ));
                 }
             }
-            if !old.sync_speaker_volume && next.sync_speaker_volume {
-                let (volume, muted) = self.speaker_volume;
+            if let Some((volume, muted)) = sync_volume_update(
+                old.sync_speaker_volume,
+                next.sync_speaker_volume,
+                self.speaker_volume,
+                self.test_tone_until.is_some(),
+            ) {
                 conn.send(ControlMessage::SetSpeakerVolume { volume, muted })
                     .await?;
             }
@@ -950,10 +1023,9 @@ impl Actor {
     async fn on_internal(&mut self, event: Internal) -> Result<(), NetError> {
         match event {
             Internal::PairOffer(reply) => {
-                let offer = self
-                    .pairing
-                    .as_mut()
-                    .filter(|lease| Instant::now() < lease.expires && lease.attempts < 8);
+                let offer = self.pairing.as_mut().filter(|lease| {
+                    Instant::now() < lease.expires && lease.attempts < 8 && lease.pending.is_none()
+                });
                 let _ = reply.send(offer.map(|lease| {
                     lease.attempts += 1;
                     PairOffer {
@@ -966,20 +1038,22 @@ impl Actor {
             Internal::CommitPair {
                 nonce,
                 phone,
+                verification_code,
                 reply,
             } => {
-                if self.pairing.as_ref().is_some_and(|lease| {
-                    lease.offer.nonce == nonce && Instant::now() < lease.expires
+                let now = Instant::now();
+                if let Some(lease) = self.pairing.as_mut().filter(|lease| {
+                    lease.offer.nonce == nonce
+                        && now < lease.expires
+                        && lease.pending.is_none()
+                        && !reply.is_closed()
                 }) {
-                    let mut next = self.snapshot.config.clone();
-                    next.paired_phones
-                        .retain(|existing| existing.id != phone.id);
-                    next.paired_phones.push(phone);
-                    let result = self.save(next);
-                    if result.is_ok() {
-                        self.pairing = None;
-                    }
-                    let _ = reply.send(result);
+                    lease.pending = Some(PendingPairApproval {
+                        phone,
+                        verification_code,
+                        deadline: now + PAIR_APPROVAL_TIMEOUT,
+                        reply,
+                    });
                 } else {
                     let _ = reply.send(Err(NetError::PairingUnavailable));
                 }
@@ -1088,12 +1162,21 @@ impl Actor {
     }
 
     async fn on_tick(&mut self) -> Result<(), NetError> {
+        let now = Instant::now();
         if self
             .pairing
             .as_ref()
-            .is_some_and(|lease| Instant::now() >= lease.expires)
+            .is_some_and(|lease| now >= lease.expires)
         {
             self.pairing = None;
+        } else if let Some(lease) = self.pairing.as_mut() {
+            if lease
+                .pending
+                .as_ref()
+                .is_some_and(|pending| now >= pending.deadline || pending.reply.is_closed())
+            {
+                lease.pending = None;
+            }
         }
         let mut changed = false;
         if self
@@ -1270,6 +1353,44 @@ impl Actor {
     }
 }
 
+fn reconcile_monitor_demand(
+    monitored: &mut (Option<String>, Option<String>),
+    next: (Option<String>, Option<String>),
+    monitor_started: bool,
+    mic_demand: &mut bool,
+    speaker_demand: &mut bool,
+) {
+    if !monitor_started {
+        *mic_demand = false;
+        *speaker_demand = false;
+        *monitored = (None, None);
+        return;
+    }
+    if monitored.0 != next.0 || next.0.is_none() {
+        *mic_demand = false;
+    }
+    if monitored.1 != next.1 || next.1.is_none() {
+        *speaker_demand = false;
+    }
+    *monitored = next;
+}
+
+fn sync_volume_update(
+    old_sync: bool,
+    new_sync: bool,
+    speaker_volume: (f32, bool),
+    testing_speaker: bool,
+) -> Option<(f32, bool)> {
+    if old_sync == new_sync || testing_speaker {
+        return None;
+    }
+    Some(if new_sync {
+        speaker_volume
+    } else {
+        (1.0, false)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1401,5 +1522,70 @@ mod tests {
         assert!(source
             .frame_at(start + Duration::from_millis(1300))
             .is_none());
+    }
+
+    #[test]
+    fn monitor_restart_clears_changed_or_failed_demand_and_preserves_unchanged_routes() {
+        let mut monitored = (Some("mic-a".into()), Some("spk-a".into()));
+        let mut mic_demand = true;
+        let mut speaker_demand = true;
+
+        // Refresh with unchanged endpoints preserves active demand.
+        reconcile_monitor_demand(
+            &mut monitored,
+            (Some("mic-a".into()), Some("spk-a".into())),
+            true,
+            &mut mic_demand,
+            &mut speaker_demand,
+        );
+        assert!(mic_demand);
+        assert!(speaker_demand);
+
+        // Changing speaker endpoint clears speaker demand while preserving unchanged mic demand.
+        reconcile_monitor_demand(
+            &mut monitored,
+            (Some("mic-a".into()), Some("spk-b".into())),
+            true,
+            &mut mic_demand,
+            &mut speaker_demand,
+        );
+        assert!(mic_demand);
+        assert!(!speaker_demand);
+        assert_eq!(monitored, (Some("mic-a".into()), Some("spk-b".into())));
+
+        // Monitor start failure clears all demand and resets monitored endpoints.
+        speaker_demand = true;
+        reconcile_monitor_demand(
+            &mut monitored,
+            (Some("mic-a".into()), Some("spk-b".into())),
+            false,
+            &mut mic_demand,
+            &mut speaker_demand,
+        );
+        assert!(!mic_demand);
+        assert!(!speaker_demand);
+        assert_eq!(monitored, (None, None));
+    }
+
+    #[test]
+    fn sync_speaker_volume_toggle_sends_neutral_when_disabled_and_skips_test_tone() {
+        assert_eq!(
+            sync_volume_update(true, false, (0.35, true), false),
+            Some((1.0, false))
+        );
+        assert_eq!(
+            sync_volume_update(false, true, (0.35, true), false),
+            Some((0.35, true))
+        );
+        assert_eq!(sync_volume_update(true, true, (0.35, true), false), None);
+        assert_eq!(sync_volume_update(true, false, (0.35, true), true), None);
+        assert_eq!(sync_volume_update(false, true, (0.35, true), true), None);
+    }
+
+    #[test]
+    fn pair_verification_code_matches_protocol_vector() {
+        let mut transcript = [0_u8; 32];
+        transcript[..6].copy_from_slice(&[0x3f, 0xab, 0x3a, 0x4e, 0x7e, 0xe4]);
+        assert_eq!(pair_verification_code(&transcript), "3FAB 3A4E 7EE4");
     }
 }

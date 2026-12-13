@@ -115,6 +115,7 @@ class ProtocolVectorTest {
         val t = computePairTranscript(p, c, pe.encoded, ce.encoded, pn, cn)
         val h = computeAuthTranscript(p, c, pe.encoded, ce.encoded, pn, cn)
         assertArrayEquals(bytes("pair_transcript"), t)
+        assertEquals("3FAB 3A4E 7EE4", formatPairVerificationCode(t))
         assertArrayEquals(bytes("auth_transcript"), h)
 
         fun checkSignature(id: IdentityKeypair, label: String, digest: ByteArray, name: String) {
@@ -211,6 +212,102 @@ class ProtocolVectorTest {
         rejects(ProtocolError.ReplayDetected) { openAudioPacket(key, replay, packet) }
         replay.accept(header.seq.toULong() - 63uL)
         rejects(ProtocolError.ReplayDetected) { replay.accept(header.seq.toULong() - 64uL) }
+    }
+
+    @Test
+    fun delayedPreviousStreamPacketDoesNotPoisonNewReplayWindow() {
+        val key = bytes("k_udp_spk")
+        val payload = bytes("audio_payload")
+        val token = 0x76543210u
+        val oldStreamPacket = sealAudioPacket(
+            key,
+            AudioPacketHeader(AudioPacketHeader.SPEAKER.toUByte(), 1u, 500u, 240_000u, token),
+            payload,
+        )
+        val newSeqZero = sealAudioPacket(
+            key,
+            AudioPacketHeader(AudioPacketHeader.SPEAKER.toUByte(), 2u, 0u, 0u, token),
+            payload,
+        )
+        val newSeqOne = sealAudioPacket(
+            key,
+            AudioPacketHeader(AudioPacketHeader.SPEAKER.toUByte(), 2u, 1u, 480u, token),
+            payload,
+        )
+        val newSeqTwoDtx = sealAudioPacket(
+            key,
+            AudioPacketHeader((AudioPacketHeader.SPEAKER or AudioPacketHeader.DTX_SILENCE).toUByte(), 2u, 2u, 960u, token),
+            ByteArray(0),
+        )
+        val replay = ReplayWindow()
+        val filter = AudioPacketFilter.forSpeaker(2u, token, CodecPreset.Opus10ms)
+        val out = ByteArray(256)
+        AudioPacketCipher(key).use { cipher ->
+            rejects(ProtocolError.InvalidPacket) {
+                cipher.open(replay, oldStreamPacket, oldStreamPacket.size, out, filter)
+            }
+            val (h0, len0) = cipher.open(replay, newSeqZero, newSeqZero.size, out, filter)
+            assertEquals(2u.toUShort(), h0.streamId)
+            assertEquals(0u, h0.seq)
+            assertArrayEquals(payload, out.copyOf(len0))
+
+            val (h1, len1) = cipher.open(replay, newSeqOne, newSeqOne.size, out, filter)
+            assertEquals(1u, h1.seq)
+            assertArrayEquals(payload, out.copyOf(len1))
+
+            val (h2, len2) = cipher.open(replay, newSeqTwoDtx, newSeqTwoDtx.size, out, filter)
+            assertEquals(2u, h2.seq)
+            assertEquals(0, len2)
+
+            rejects(ProtocolError.ReplayDetected) {
+                cipher.open(replay, newSeqZero, newSeqZero.size, out, filter)
+            }
+        }
+    }
+
+    @Test
+    fun speakerFilterRejectsWrongRouteAndTamperWithoutPoisoningReplay() {
+        val key = bytes("k_udp_spk")
+        val payload = bytes("audio_payload")
+        val token = 0x12345678u
+        val filterOpus = AudioPacketFilter.forSpeaker(2u, token, CodecPreset.Opus10ms)
+        val wrongRoutes = listOf(
+            // Wrong session token
+            sealAudioPacket(key, AudioPacketHeader(AudioPacketHeader.SPEAKER.toUByte(), 2u, 400u, 0u, token xor 1u), payload),
+            // Wrong direction (mic instead of speaker)
+            sealAudioPacket(key, AudioPacketHeader(0u, 2u, 401u, 0u, token), payload),
+            // Bind flag set on speaker audio receiver
+            sealAudioPacket(key, AudioPacketHeader((AudioPacketHeader.SPEAKER or AudioPacketHeader.BIND).toUByte(), 2u, 402u, 0u, token), ByteArray(0)),
+            // Wrong codec (RAW_PCM when Opus expected)
+            sealAudioPacket(key, AudioPacketHeader((AudioPacketHeader.SPEAKER or AudioPacketHeader.RAW_PCM).toUByte(), 2u, 403u, 0u, token), payload),
+        )
+        val validZero = sealAudioPacket(key, AudioPacketHeader(AudioPacketHeader.SPEAKER.toUByte(), 2u, 0u, 0u, token), payload)
+        val tamperedZero = validZero.copyOf().also { it[AudioPacketHeader.SIZE] = (it[AudioPacketHeader.SIZE].toInt() xor 1).toByte() }
+        val replay = ReplayWindow()
+        val out = ByteArray(256)
+        AudioPacketCipher(key).use { cipher ->
+            for (bad in wrongRoutes) {
+                rejects(ProtocolError.InvalidPacket) {
+                    cipher.open(replay, bad, bad.size, out, filterOpus)
+                }
+            }
+            // Tampered packet matching expected route fails AEAD without poisoning replay.
+            rejects(ProtocolError.DecryptionFailed) {
+                cipher.open(replay, tamperedZero, tamperedZero.size, out, filterOpus)
+            }
+            val (opened, len) = cipher.open(replay, validZero, validZero.size, out, filterOpus)
+            assertEquals(0u, opened.seq)
+            assertArrayEquals(payload, out.copyOf(len))
+            rejects(ProtocolError.ReplayDetected) {
+                cipher.open(replay, validZero, validZero.size, out, filterOpus)
+            }
+            // Reverse codec check: Opus packet rejected when RawPcm5ms expected.
+            val rawReplay = ReplayWindow()
+            val filterRaw = AudioPacketFilter.forSpeaker(2u, token, CodecPreset.RawPcm5ms)
+            rejects(ProtocolError.InvalidPacket) {
+                cipher.open(rawReplay, validZero, validZero.size, out, filterRaw)
+            }
+        }
     }
 
     @Test

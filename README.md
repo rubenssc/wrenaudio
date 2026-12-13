@@ -67,7 +67,7 @@ You need Windows 10 or 11 (x64), an Android 10+ phone, and both devices on the s
 1. **Install a virtual audio cable on Windows.** Apps need an input device to select, so install the free [VB-Audio Virtual Cable](https://vb-audio.com/Cable/). Set the cable endpoints to 48,000 Hz in `mmsys.cpl`. [docs/WINDOWS_VIRTUAL_CABLE.md](docs/WINDOWS_VIRTUAL_CABLE.md) has the full walkthrough, including a two-cable setup.
 2. **Install WrenAudio on Windows.** Download `WrenAudio-Setup-<version>-x64.exe` from the [latest release](https://github.com/rubenssc/wrenaudio/releases/latest) and run it, or use the portable zip.
 3. **Install WrenAudio on Android.** Download `wrenaudio-<version>-android.apk` from the same release on your phone and open it. Android will ask you to allow installs from your browser or file manager.
-4. **Pair.** In the Windows console, click **Pair phone** to show a QR code and PIN. In the Android app, tap **+**, then scan the code, or choose **Enter code** and type the PC address, port `48120`, and PIN.
+4. **Pair.** Update both apps before pairing a new phone. In Windows, click **Pair phone**. On Android, tap **+** and scan the QR code, or choose **Enter code** and enter the PC address, port `48120`, and PIN. Compare all three groups of the verification code on both screens. If they match, click **Codes match** on Windows. For manual entry, also confirm on Android. Cancel if either code is missing or different. Existing pairs can reconnect without repeating this step.
 5. **Pick the mic in your app.** In Discord, Zoom, OBS, or Windows Sound settings, choose `CABLE Output` (or `CABLE-A Output` with two cables) as the microphone. Start talking and the phone mic turns on.
 
 > [!NOTE]
@@ -105,7 +105,7 @@ Windows apps (Discord / Zoom / Teams / OBS / browser)
 
 ### Standby on Android
 
-While idle, `StandbyService` holds one encrypted TCP control connection, using close to 0% CPU and about 15 to 25 MB of RAM. It allocates no WakeLocks, WifiLocks, or Oboe and Opus buffers, so the microphone is never open until Windows asks for audio.
+While connected and idle, `StandbyService` holds one encrypted TCP control connection. It releases audio streams and power locks when streaming stops. On Android 11 and later, allow notifications and tap the resume notification after reboot if you enabled start on boot. You can also resume standby from the app.
 
 ### Wake on demand from Windows
 
@@ -131,7 +131,7 @@ The quality mode is shared over the control channel, so changing it on either de
 
 ## Security and privacy
 
-- Pairing binds long-term Ed25519 identity keys to a one-time QR code or 6-digit PIN, using an ephemeral X25519 exchange and an HMAC-SHA256 transcript proof. The PC rejects unpaired devices before parsing any control message.
+- Pairing uses Ed25519 device identities, ephemeral X25519, a PIN proof and a verification code derived from the exchange. Scanning the QR code also checks the PC public key. See the [security model](SECURITY.md#security-model) before pairing on a shared network.
 - Every connection runs a fresh X25519 handshake and derives four ChaCha20-Poly1305 session keys with HKDF-SHA256 (two for TCP control, two for UDP audio). Monotonic sequence nonces and a 64-packet sliding window block replays.
 - Android opens the microphone only when a paired PC asks for it. The standby notification has a one-tap Privacy Mute.
 - Audio stays on your network. There is no account, server, or cloud relay.

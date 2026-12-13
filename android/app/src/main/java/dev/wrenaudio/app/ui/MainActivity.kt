@@ -3,7 +3,6 @@ package dev.wrenaudio.app.ui
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -41,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -127,6 +125,7 @@ class MainActivity : ComponentActivity() {
                     onCameraPermission = model::requestCameraPermission, onQr = model::pairWithQrUri,
                     onScanFailure = model::cameraUnavailable, onRetry = model::retryScanning,
                     onPair = { model.pairManually(state.manualPairing.host, state.manualPairing.port, state.manualPairing.pin) },
+                    onConfirmCode = model::confirmManualPairing,
                     modifier = content.imePadding())
             } else {
                 Box(content.recordLiquidGlassBackdrop(backdrop)) {
@@ -230,21 +229,15 @@ class MainActivity : ComponentActivity() {
     override fun onPostResume() {
         super.onPostResume()
         model.refreshSystemHealth(this)
-        if (intent.action == StandbyService.ACTION_RESUME) {
+        if (StandbyService.isResumeIntent(intent.component?.className, intent.action)) {
             intent.action = null
             model.resumeStandby(this)
         }
     }
 
-    private fun openBatterySettings(): Boolean {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) ==
-            PackageManager.PERMISSION_GRANTED &&
-            launchSettings(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", packageName, null)))) {
-            return true
-        }
-        return launchSettings(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) ||
+    private fun openBatterySettings(): Boolean =
+        launchSettings(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) ||
             launchSettings(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-    }
 
     private fun launchSettings(intent: Intent): Boolean = try {
         startActivity(intent)

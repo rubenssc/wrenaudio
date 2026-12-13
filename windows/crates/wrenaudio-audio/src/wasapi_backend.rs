@@ -185,15 +185,156 @@ struct Format {
     channels: u16,
     block: usize,
     kind: SampleKind,
+    channel_mask: u32,
+}
+
+const SPEAKER_FRONT_LEFT: u32 = 0x0000_0001;
+const SPEAKER_FRONT_RIGHT: u32 = 0x0000_0002;
+const SPEAKER_FRONT_CENTER: u32 = 0x0000_0004;
+const SPEAKER_LOW_FREQUENCY: u32 = 0x0000_0008;
+const SPEAKER_BACK_LEFT: u32 = 0x0000_0010;
+const SPEAKER_BACK_RIGHT: u32 = 0x0000_0020;
+const SPEAKER_FRONT_LEFT_OF_CENTER: u32 = 0x0000_0040;
+const SPEAKER_FRONT_RIGHT_OF_CENTER: u32 = 0x0000_0080;
+const SPEAKER_BACK_CENTER: u32 = 0x0000_0100;
+const SPEAKER_SIDE_LEFT: u32 = 0x0000_0200;
+const SPEAKER_SIDE_RIGHT: u32 = 0x0000_0400;
+const SPEAKER_TOP_CENTER: u32 = 0x0000_0800;
+const SPEAKER_TOP_FRONT_LEFT: u32 = 0x0000_1000;
+const SPEAKER_TOP_FRONT_CENTER: u32 = 0x0000_2000;
+const SPEAKER_TOP_FRONT_RIGHT: u32 = 0x0000_4000;
+const SPEAKER_TOP_BACK_LEFT: u32 = 0x0000_8000;
+const SPEAKER_TOP_BACK_CENTER: u32 = 0x0001_0000;
+const SPEAKER_TOP_BACK_RIGHT: u32 = 0x0002_0000;
+
+struct StereoDownmix {
+    gains: Vec<(f32, f32)>,
+}
+
+impl StereoDownmix {
+    fn new(channels: u16, channel_mask: u32) -> Self {
+        let count = usize::from(channels);
+        let w = std::f32::consts::FRAC_1_SQRT_2;
+        if count == 0 {
+            return Self { gains: Vec::new() };
+        }
+        if count == 1 {
+            return Self {
+                gains: vec![(1.0, 1.0)],
+            };
+        }
+        if count == 2
+            && (channel_mask == 0 || channel_mask == (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT))
+        {
+            return Self {
+                gains: vec![(1.0, 0.0), (0.0, 1.0)],
+            };
+        }
+        let effective_mask = if channel_mask != 0 {
+            channel_mask
+        } else {
+            match count {
+                4 => {
+                    SPEAKER_FRONT_LEFT
+                        | SPEAKER_FRONT_RIGHT
+                        | SPEAKER_BACK_LEFT
+                        | SPEAKER_BACK_RIGHT
+                }
+                6 => {
+                    SPEAKER_FRONT_LEFT
+                        | SPEAKER_FRONT_RIGHT
+                        | SPEAKER_FRONT_CENTER
+                        | SPEAKER_LOW_FREQUENCY
+                        | SPEAKER_BACK_LEFT
+                        | SPEAKER_BACK_RIGHT
+                }
+                8 => {
+                    SPEAKER_FRONT_LEFT
+                        | SPEAKER_FRONT_RIGHT
+                        | SPEAKER_FRONT_CENTER
+                        | SPEAKER_LOW_FREQUENCY
+                        | SPEAKER_BACK_LEFT
+                        | SPEAKER_BACK_RIGHT
+                        | SPEAKER_SIDE_LEFT
+                        | SPEAKER_SIDE_RIGHT
+                }
+                _ => 0,
+            }
+        };
+        let mut gains = Vec::with_capacity(count);
+        if effective_mask != 0 {
+            let mut mask = effective_mask & 0x0003_FFFF;
+            while mask != 0 && gains.len() < count {
+                let bit = mask.isolate_lowest_one();
+                mask &= mask - 1;
+                let pair = match bit {
+                    SPEAKER_FRONT_LEFT => (1.0, 0.0),
+                    SPEAKER_FRONT_RIGHT => (0.0, 1.0),
+                    SPEAKER_LOW_FREQUENCY => (0.0, 0.0),
+                    SPEAKER_FRONT_CENTER
+                    | SPEAKER_BACK_CENTER
+                    | SPEAKER_TOP_CENTER
+                    | SPEAKER_TOP_FRONT_CENTER
+                    | SPEAKER_TOP_BACK_CENTER => (w, w),
+                    SPEAKER_BACK_LEFT
+                    | SPEAKER_FRONT_LEFT_OF_CENTER
+                    | SPEAKER_SIDE_LEFT
+                    | SPEAKER_TOP_FRONT_LEFT
+                    | SPEAKER_TOP_BACK_LEFT => (w, 0.0),
+                    SPEAKER_BACK_RIGHT
+                    | SPEAKER_FRONT_RIGHT_OF_CENTER
+                    | SPEAKER_SIDE_RIGHT
+                    | SPEAKER_TOP_FRONT_RIGHT
+                    | SPEAKER_TOP_BACK_RIGHT => (0.0, w),
+                    _ => (0.0, 0.0),
+                };
+                gains.push(pair);
+            }
+        }
+        // Sensible fallback for unspecified or extra channels beyond the mask.
+        while gains.len() < count {
+            let idx = gains.len();
+            let pair = match idx {
+                0 => (1.0, 0.0),
+                1 => (0.0, 1.0),
+                2 if count == 3 => (w, w),
+                _ if idx % 2 == 0 => (w, 0.0),
+                _ => (0.0, w),
+            };
+            gains.push(pair);
+        }
+        Self { gains }
+    }
+
+    #[inline]
+    fn mix_frame(&self, format: Format, frame: &[u8]) -> [f32; 2] {
+        let (mut left, mut right) = (0.0_f32, 0.0_f32);
+        for (ch, &(gl, gr)) in self.gains.iter().enumerate() {
+            if gl == 0.0 && gr == 0.0 {
+                continue;
+            }
+            let sample = format.read(frame, ch);
+            left += sample * gl;
+            right += sample * gr;
+        }
+        if self.gains.len() > 2 {
+            left = left.clamp(-1.0, 1.0);
+            right = right.clamp(-1.0, 1.0);
+        }
+        [left, right]
+    }
 }
 
 impl Format {
     fn parse(raw: &ComMemory<WAVEFORMATEX>) -> Result<Self, AudioError> {
         let fmt = unsafe { raw.0.read_unaligned() };
         let mut tag = fmt.wFormatTag;
+        let mut channel_mask = 0u32;
         if tag == 0xfffe && fmt.cbSize >= 22 {
-            // WAVEFORMATEXTENSIBLE.SubFormat starts at byte 24.
-            let tail = unsafe { slice::from_raw_parts(raw.0.cast::<u8>().add(24), 16) };
+            // WAVEFORMATEXTENSIBLE: dwChannelMask at byte 20, SubFormat at byte 24.
+            let ext = unsafe { slice::from_raw_parts(raw.0.cast::<u8>().add(20), 20) };
+            channel_mask = u32::from_le_bytes(ext[0..4].try_into().unwrap());
+            let tail = &ext[4..20];
             if tail[2..] == [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71] {
                 tag = u16::from_le_bytes([tail[0], tail[1]]);
             }
@@ -223,6 +364,7 @@ impl Format {
             channels,
             block,
             kind,
+            channel_mask,
         })
     }
 
@@ -334,6 +476,7 @@ fn initialize(
                     channels,
                     block: usize::from(channels) * 4,
                     kind: SampleKind::Float32,
+                    channel_mask: 0,
                 },
             ))
         }
@@ -471,6 +614,8 @@ fn capture(
     let mut resampler = (format.rate != 48_000)
         .then(|| SincResampler::new(format.rate, 48_000, 2))
         .transpose()?;
+    let downmix = StereoDownmix::new(format.channels, format.channel_mask);
+    let mut samples = Vec::new();
     let mut pending = VecDeque::new();
     let mut timer = loopback.then(|| HighResTimer::new(4).ok()).flatten();
     unsafe { client.Start()? };
@@ -498,38 +643,24 @@ fn capture(
             let mut ptr = std::ptr::null_mut();
             let (mut count, mut flags) = (0, 0);
             unsafe { service.GetBuffer(&mut ptr, &mut count, &mut flags, None, None)? };
-            let mut samples = Vec::with_capacity(count as usize * 2);
+            samples.clear();
+            let stereo_len = count as usize * 2;
             if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || ptr.is_null() {
-                samples.resize(count as usize * 2, 0.0);
+                samples.resize(stereo_len, 0.0);
             } else {
+                samples.reserve(stereo_len);
                 let raw = unsafe { slice::from_raw_parts(ptr, count as usize * format.block) };
                 for frame in raw.chunks_exact(format.block) {
-                    let mut left = format.read(frame, 0);
-                    let mut right = format.read(frame, usize::from(format.channels > 1));
-                    if format.channels > 2 {
-                        let weight = std::f32::consts::FRAC_1_SQRT_2;
-                        let center = format.read(frame, 2) * weight;
-                        left += center;
-                        right += center;
-                        for channel in 3..usize::from(format.channels) {
-                            let sample = format.read(frame, channel) * weight;
-                            if channel % 2 == 1 {
-                                left += sample;
-                            } else {
-                                right += sample;
-                            }
-                        }
-                        left = left.clamp(-1.0, 1.0);
-                        right = right.clamp(-1.0, 1.0);
-                    }
-                    samples.extend([left, right]);
+                    samples.extend_from_slice(&downmix.mix_frame(format, frame));
                 }
             }
             unsafe { service.ReleaseBuffer(count)? };
             if let Some(resampler) = &mut resampler {
-                samples = resampler.process_f32(&samples)?;
+                let resampled = resampler.process_f32(&samples)?;
+                pending.extend(resampled.into_iter().map(float_to_i16));
+            } else {
+                pending.extend(samples.iter().copied().map(float_to_i16));
             }
-            pending.extend(samples.into_iter().map(float_to_i16));
             while pending.len() >= 480 {
                 let frame = pending.drain(..480).collect();
                 if matches!(
@@ -925,5 +1056,89 @@ impl AudioBackend for WasapiBackend {
         launch("wasapi-activity", move |stop, ready| {
             monitor_loop(config, events, stop, ready)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn impulse_mix(channels: u16, channel_mask: u32, active_channel: usize) -> [f32; 2] {
+        let format = Format {
+            rate: 48_000,
+            channels,
+            block: usize::from(channels) * 4,
+            kind: SampleKind::Float32,
+            channel_mask,
+        };
+        let downmix = StereoDownmix::new(channels, channel_mask);
+        let mut frame = vec![0u8; format.block];
+        frame[active_channel * 4..(active_channel + 1) * 4].copy_from_slice(&1.0_f32.to_le_bytes());
+        downmix.mix_frame(format, &frame)
+    }
+
+    fn assert_pair(actual: [f32; 2], expected: [f32; 2]) {
+        assert!(
+            (actual[0] - expected[0]).abs() < 1e-6 && (actual[1] - expected[1]).abs() < 1e-6,
+            "expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    #[test]
+    fn downmix_preserves_mono_and_stereo() {
+        assert_pair(impulse_mix(1, 0, 0), [1.0, 1.0]);
+        assert_pair(impulse_mix(2, 0, 0), [1.0, 0.0]);
+        assert_pair(impulse_mix(2, 0, 1), [0.0, 1.0]);
+        let stereo_mask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+        assert_pair(impulse_mix(2, stereo_mask, 0), [1.0, 0.0]);
+        assert_pair(impulse_mix(2, stereo_mask, 1), [0.0, 1.0]);
+    }
+
+    #[test]
+    fn downmix_5_1_omits_lfe_centers_both_and_maps_surrounds_without_swap() {
+        let w = std::f32::consts::FRAC_1_SQRT_2;
+        let mask_51_back = SPEAKER_FRONT_LEFT
+            | SPEAKER_FRONT_RIGHT
+            | SPEAKER_FRONT_CENTER
+            | SPEAKER_LOW_FREQUENCY
+            | SPEAKER_BACK_LEFT
+            | SPEAKER_BACK_RIGHT;
+        let mask_51_side = SPEAKER_FRONT_LEFT
+            | SPEAKER_FRONT_RIGHT
+            | SPEAKER_FRONT_CENTER
+            | SPEAKER_LOW_FREQUENCY
+            | SPEAKER_SIDE_LEFT
+            | SPEAKER_SIDE_RIGHT;
+        for mask in [mask_51_back, mask_51_side, 0] {
+            assert_pair(impulse_mix(6, mask, 0), [1.0, 0.0]); // FL
+            assert_pair(impulse_mix(6, mask, 1), [0.0, 1.0]); // FR
+            assert_pair(impulse_mix(6, mask, 2), [w, w]); // FC -> both
+            assert_pair(impulse_mix(6, mask, 3), [0.0, 0.0]); // LFE -> omitted
+            assert_pair(impulse_mix(6, mask, 4), [w, 0.0]); // BL/SL -> left
+            assert_pair(impulse_mix(6, mask, 5), [0.0, w]); // BR/SR -> right
+        }
+    }
+
+    #[test]
+    fn downmix_7_1_honors_speaker_bit_order_and_omits_lfe() {
+        let w = std::f32::consts::FRAC_1_SQRT_2;
+        let mask_71 = SPEAKER_FRONT_LEFT
+            | SPEAKER_FRONT_RIGHT
+            | SPEAKER_FRONT_CENTER
+            | SPEAKER_LOW_FREQUENCY
+            | SPEAKER_BACK_LEFT
+            | SPEAKER_BACK_RIGHT
+            | SPEAKER_SIDE_LEFT
+            | SPEAKER_SIDE_RIGHT;
+        for mask in [mask_71, 0] {
+            assert_pair(impulse_mix(8, mask, 0), [1.0, 0.0]); // FL
+            assert_pair(impulse_mix(8, mask, 1), [0.0, 1.0]); // FR
+            assert_pair(impulse_mix(8, mask, 2), [w, w]); // FC
+            assert_pair(impulse_mix(8, mask, 3), [0.0, 0.0]); // LFE
+            assert_pair(impulse_mix(8, mask, 4), [w, 0.0]); // BL
+            assert_pair(impulse_mix(8, mask, 5), [0.0, w]); // BR
+            assert_pair(impulse_mix(8, mask, 6), [w, 0.0]); // SL
+            assert_pair(impulse_mix(8, mask, 7), [0.0, w]); // SR
+        }
     }
 }

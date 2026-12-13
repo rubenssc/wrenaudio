@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -95,6 +96,7 @@ fun PairingScreen(
     onScanFailure: () -> Unit,
     onRetry: () -> Unit,
     onPair: () -> Unit,
+    onConfirmCode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = WrenTheme.colors
@@ -104,38 +106,90 @@ fun PairingScreen(
         verticalArrangement = Arrangement.spacedBy(SectionGap),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            RoundIconAction(Icons.Rounded.Close, "Close", onClose, enabled = !state.connecting)
-            Text("Pair a computer", style = WrenTheme.type.display, color = colors.textPrimary)
-            Text("On your PC, open WrenAudio and choose Pair phone.",
-                style = WrenTheme.type.body, color = colors.textSecondary)
-        }
-
-        SegmentedControl(
-            options = listOf("Scan code", "Enter code"),
-            selected = state.tab.ordinal,
-            onSelect = { onTab(PairingTab.entries[it]) },
-            enabled = !state.connecting,
-        )
-
-        if (state.tab == PairingTab.Scan) {
-            ScanPane(state, cameraGranted, onQr, onScanFailure, onCameraPermission, onRetry)
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    QuietField(input.host, { onInput(input.copy(host = it.take(253))) }, "PC address",
-                        KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.weight(1f),
-                        placeholder = "192.168.1.20", enabled = !state.connecting)
-                    QuietField(input.port, { onInput(input.copy(port = digits(it, 5))) }, "Port",
-                        KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(112.dp),
-                        enabled = !state.connecting)
-                }
-                PinField(input.pin, { onInput(input.copy(pin = it)) }, enabled = !state.connecting)
-                state.error?.let { PairingError(it) }
-                PrimaryButton("Pair", onPair, Modifier.fillMaxWidth(),
-                    enabled = input.host.isNotBlank() && input.port.isNotBlank() && input.pin.length == 6,
-                    loading = state.connecting)
+            RoundIconAction(Icons.Rounded.Close, "Close", onClose, enabled = true)
+            Text(
+                if (state.verificationCode != null) "Confirm pairing" else "Pair a computer",
+                style = WrenTheme.type.display,
+                color = colors.textPrimary,
+            )
+            if (state.verificationCode == null) {
+                Text("On your PC, open WrenAudio and choose Pair phone.",
+                    style = WrenTheme.type.body, color = colors.textSecondary)
             }
         }
+
+        val code = state.verificationCode
+        if (code != null) {
+            VerificationPane(code, state.awaitingPhoneConfirmation, onConfirmCode, onClose)
+        } else {
+            SegmentedControl(
+                options = listOf("Scan code", "Enter code"),
+                selected = state.tab.ordinal,
+                onSelect = { onTab(PairingTab.entries[it]) },
+                enabled = !state.connecting,
+            )
+
+            if (state.tab == PairingTab.Scan) {
+                ScanPane(state, cameraGranted, onQr, onScanFailure, onCameraPermission, onRetry)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        QuietField(input.host, { onInput(input.copy(host = it.take(253))) }, "PC address",
+                            KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.weight(1f),
+                            placeholder = "192.168.1.20", enabled = !state.connecting)
+                        QuietField(input.port, { onInput(input.copy(port = digits(it, 5))) }, "Port",
+                            KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(112.dp),
+                            enabled = !state.connecting)
+                    }
+                    PinField(input.pin, { onInput(input.copy(pin = it)) }, enabled = !state.connecting)
+                    state.error?.let { PairingError(it) }
+                    PrimaryButton("Pair", onPair, Modifier.fillMaxWidth(),
+                        enabled = input.host.isNotBlank() && input.port.isNotBlank() && input.pin.length == 6,
+                        loading = state.connecting)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerificationPane(
+    code: String,
+    awaitingPhoneConfirmation: Boolean,
+    onConfirmCode: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val colors = WrenTheme.colors
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().background(colors.surfaceRaised, shape)
+                .border(1.dp, colors.hairline, shape)
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                code,
+                style = WrenTheme.type.display.copy(fontFamily = FontFamily.Monospace),
+                color = colors.textPrimary,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (awaitingPhoneConfirmation) {
+            Text("Only continue if you just matched this code on your PC.",
+                style = WrenTheme.type.body, color = colors.textSecondary, textAlign = TextAlign.Center)
+            PrimaryButton("Codes match", onConfirmCode, Modifier.fillMaxWidth())
+        } else {
+            CircularProgressIndicator(Modifier.size(28.dp), color = colors.textPrimary,
+                trackColor = Color.Transparent, strokeWidth = 2.dp)
+            Text("Check that this code matches, then confirm on your PC.",
+                style = WrenTheme.type.body, color = colors.textSecondary, textAlign = TextAlign.Center)
+        }
+        SecondaryButton("Cancel", onCancel, Modifier.fillMaxWidth())
     }
 }
 

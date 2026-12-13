@@ -57,8 +57,6 @@ class NativeAudioEngine : AutoCloseable {
 
     fun setMicGain(gainDb: Float) = withHandle { nativeSetMicGain(it, gainDb) }
 
-    fun setMicNoiseGate(db: Float) = withHandle { nativeSetMicNoiseGate(it, db) }
-
     fun setSpeakerGain(gain: Float) = withHandle { nativeSetSpeakerGain(it, gain) }
 
     fun queuedSpeakerFrames(): Int {
@@ -151,7 +149,6 @@ class NativeAudioEngine : AutoCloseable {
     private external fun nativeStartSpeaker(handle: Long, samples: Int, raw: Boolean): Boolean
     private external fun nativeStopSpeaker(handle: Long): Boolean
     private external fun nativeSetMicGain(handle: Long, gain: Float)
-    private external fun nativeSetMicNoiseGate(handle: Long, db: Float)
     private external fun nativeSetSpeakerGain(handle: Long, gain: Float)
     private external fun nativeQueuedSpeakerFrames(handle: Long): Int
     private external fun nativeWaitReadEncodedMicFrame(handle: Long, buffer: ByteBuffer, capacity: Int, timeoutMs: Int): Int

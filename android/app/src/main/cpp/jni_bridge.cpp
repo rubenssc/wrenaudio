@@ -32,9 +32,6 @@ JNIEXPORT jboolean JNICALL JNI_AUDIO(nativeStopSpeaker)(JNIEnv*, jobject, jlong 
 JNIEXPORT void JNICALL JNI_AUDIO(nativeSetMicGain)(JNIEnv*, jobject, jlong h, jfloat gain) {
     engine(h)->setMicGain(gain);
 }
-JNIEXPORT void JNICALL JNI_AUDIO(nativeSetMicNoiseGate)(JNIEnv*, jobject, jlong h, jfloat db) {
-    engine(h)->setMicNoiseGate(db);
-}
 JNIEXPORT void JNICALL JNI_AUDIO(nativeSetSpeakerGain)(JNIEnv*, jobject, jlong h, jfloat gain) {
     engine(h)->setSpeakerGain(gain);
 }

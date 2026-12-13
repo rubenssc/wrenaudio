@@ -108,4 +108,4 @@ Run the local packager from the repository root to produce the same release bund
 .\scripts\build-release.ps1
 ```
 
-The packager defaults to the Cargo workspace version and checks it against Android's `versionName`. Pass `-SkipTests` to build without rerunning tests, or `-SkipBuild` to package already-built Windows and Android release artifacts. Installing Inno Setup 6 locally enables `WrenAudio-Setup-<version>-x64.exe` generation in addition to the portable zip and signed APK.
+The packager defaults to the Cargo workspace version and checks it against Android's `versionName`. Pass `-SkipTests` to build without rerunning tests, or `-SkipBuild` to package already-built Windows and Android release artifacts. Both paths require Android SDK Build-Tools and a working JDK for [apksigner](https://developer.android.com/tools/apksigner) verification from API 29 upward. Verify the signer against the release key before publishing. Installing Inno Setup 6 locally enables `WrenAudio-Setup-<version>-x64.exe` generation in addition to the portable zip and signed APK.

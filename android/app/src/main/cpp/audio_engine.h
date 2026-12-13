@@ -20,7 +20,6 @@ public:
     bool startSpeaker(int samples, bool raw);
     bool stopSpeaker();
     void setMicGain(float db);
-    void setMicNoiseGate(float db);
     void setSpeakerGain(float gain);
     int queuedSpeakerFrames() const;
     int waitReadMic(uint8_t* dst, int capacity, int timeoutMs);
