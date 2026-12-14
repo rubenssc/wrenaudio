@@ -4,7 +4,7 @@
 
 1. **Zero-Resource Standby:** Neither Windows nor Android keeps audio engines, codecs, or high-power Wi-Fi locks running while idle.
 2. **Wake-on-Demand Automation:** Windows automatically detects application audio activity on the virtual Microphone and Speaker endpoints and signals the phone over an idle encrypted TCP control socket.
-3. **Real-Time Glitch-Free Audio:** Bounded Rust channels (`crossbeam-channel`), C++20 wait-free SPSC ring buffers in the Android NDK, event-driven WASAPI (`IAudioClient3`), and Google Oboe/AAudio prevent GC pauses and mutex stalls on audio callbacks.
+3. **Real-time audio.** Windows uses bounded Rust channels with WASAPI. On Android, single-producer, single-consumer rings separate the native Oboe callbacks from networking and decoding. The speaker callback counts shortages without allocating or logging.
 4. **Clean Abstraction Boundaries:** Windows audio I/O sits behind an `AudioBackend` trait so a future custom signed WDK SysVAD driver can drop in without altering networking, codecs, or UI.
 
 ## Windows Audio & Activity Pipeline (`windows/`)
@@ -41,3 +41,9 @@
   - During transitions between a single stream and duplex, the service pauses native recovery until it has finished routing and switching streams. Oboe error callbacks identify the stream generation so delayed notifications from old streams cannot restart a healthy replacement.
 - On `StopMic` / `StopSpeaker` returning both streams to `Idle`:
   - Closes Oboe streams, frees native buffers, resets `AudioManager.MODE_NORMAL`, and immediately releases both `WakeLock` and `WIFI_MODE_FULL_LOW_LATENCY`.
+
+### Speaker playback
+
+The Android service targets 70–115 ms of buffered audio for Opus and 120–150 ms for Lossless. Those totals include the native queue, which targets 30 ms for Opus and 55 ms for Lossless. Keeping the rest in packet form gives reordered packets time to arrive. After 60 ms without new packets, a short clip can start even if the buffer has yet to fill. A missing sequence triggers concealment only as its playback deadline approaches.
+
+The native resampler tracks persistent clock differences with a correction limit of ±0.15%. The output callback tapers the signal on starvation and fades it back in over about 1 ms. Raw PCM also fades back from loss concealment. Packet counts, callback shortages and device xruns are sampled separately. The target describes audio in the application queues. Capture, transmission and device output add latency.

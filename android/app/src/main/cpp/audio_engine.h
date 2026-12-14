@@ -1,6 +1,7 @@
 #pragma once
 
 #include "spsc_ring_buffer.h"
+#include "speaker_playback.h"
 #include <oboe/LatencyTuner.h>
 #include <oboe/Oboe.h>
 #include <opus.h>
@@ -30,6 +31,8 @@ public:
     bool writeSpeakerFec(const uint8_t* nextPacket, int bytes);
     bool speakerPlc();
     void updateSpeakerBufferHint(int totalBufferedFrames, int targetFrames);
+    void speakerPlaybackStats(uint32_t& starvationEvents, uint32_t& starvationCallbacks,
+                              uint32_t& starvationZeroFrames, int32_t& deviceXruns);
     float micPeak() const { return micPeak_.load(std::memory_order_relaxed); }
     float speakerPeak() const { return speakerPeak_.load(std::memory_order_relaxed); }
 
@@ -68,7 +71,6 @@ private:
     void recover();
     int readMic(uint8_t* dst, int capacity);
     bool decodeSpeaker(const uint8_t* src, int bytes, bool fec = false);
-    bool queueSpeaker(const int16_t* pcm, int frames);
 
     std::mutex mutex_, micReadMutex_, speakerWriteMutex_;
     bool shutdown_ = false;
@@ -86,12 +88,7 @@ private:
     std::atomic<int> micSamplesAtomic_{0};
     std::atomic<uint32_t> micSeq_{0}, micWaiters_{0};
     std::atomic<bool> lastMicSilent_{false};
-    int16_t lastSpeakerPcm_[960]{};
-    float plcFade_ = 1.f;
-    int16_t speakerHistory_[8]{};
-    double speakerPhase_ = 0., driftRatio_ = 1., driftErrorMs_ = 0., driftIntegral_ = 0.;
-    bool hasSpeakerHistory_ = false;
     SpscRingBuffer<4096> capture_;
-    SpscRingBuffer<8192> playback_;
+    SpeakerPlaybackPipeline speakerPlayback_;
     std::thread worker_;
 };

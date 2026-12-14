@@ -1428,6 +1428,52 @@ mod tests {
     }
 
     #[test]
+    fn automatic_route_ignores_non_cable_virtual_devices_and_preserves_manual_and_two_cable() {
+        let cable_in = "CABLE Input (VB-Audio Virtual Cable)";
+        let cable_out = "CABLE Output (VB-Audio Virtual Cable)";
+        let endpoints = [
+            route_test_endpoint("Virtual Speakers", EndpointFlow::Render, false, false),
+            route_test_endpoint("HDMI", EndpointFlow::Render, false, true),
+            route_test_endpoint(cable_in, EndpointFlow::Render, true, false),
+            route_test_endpoint(cable_out, EndpointFlow::Capture, true, false),
+            route_test_endpoint("Virtual Mic", EndpointFlow::Capture, false, false),
+        ];
+        let auto = Routes::resolve(&AppConfig::default(), &endpoints);
+        assert_eq!(auto.mic_render.as_deref(), Some(cable_in));
+        assert_eq!(auto.mic_capture.as_deref(), Some(cable_out));
+        assert_eq!(auto.speaker_render.as_deref(), Some("HDMI"));
+        assert_eq!(auto.speaker_capture.as_deref(), Some("HDMI"));
+        assert!(!auto.shares_cable());
+
+        let manual = Routes::resolve(
+            &AppConfig {
+                mic_capture_endpoint_id: Some("Virtual Mic".into()),
+                speaker_render_endpoint_id: Some("Virtual Speakers".into()),
+                ..AppConfig::default()
+            },
+            &endpoints,
+        );
+        assert_eq!(manual.mic_render.as_deref(), Some(cable_in));
+        assert_eq!(manual.mic_capture.as_deref(), Some("Virtual Mic"));
+        assert_eq!(manual.speaker_render.as_deref(), Some("Virtual Speakers"));
+        assert_eq!(manual.speaker_capture.as_deref(), Some("Virtual Speakers"));
+
+        let cable_b = "CABLE-A Input (VB-Audio Cable A)";
+        let two_cables = [
+            route_test_endpoint("Virtual Speakers", EndpointFlow::Render, false, false),
+            route_test_endpoint("HDMI", EndpointFlow::Render, false, true),
+            route_test_endpoint(cable_in, EndpointFlow::Render, true, false),
+            route_test_endpoint(cable_out, EndpointFlow::Capture, true, false),
+            route_test_endpoint(cable_b, EndpointFlow::Render, true, false),
+        ];
+        let dual = Routes::resolve(&AppConfig::default(), &two_cables);
+        assert_eq!(dual.mic_render.as_deref(), Some(cable_in));
+        assert_eq!(dual.mic_capture.as_deref(), Some(cable_out));
+        assert_eq!(dual.speaker_render.as_deref(), Some(cable_b));
+        assert_eq!(dual.speaker_capture.as_deref(), Some(cable_b));
+    }
+
+    #[test]
     fn missing_saved_speaker_falls_back_to_automatic() {
         let endpoints = [
             route_test_endpoint("CABLE Input", EndpointFlow::Render, true, false),

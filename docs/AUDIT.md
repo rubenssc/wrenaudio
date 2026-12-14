@@ -68,6 +68,28 @@ The follow-up suite includes a duplex loopback with a codec and UDP port change,
 - The last duplex run with the installed builds and original settings started the speaker at sequence zero. Of 2,500 packets, zero were reported missing and 133 were dropped locally. The drop count went from 7 to 133 as the phone switched from duplex to speaker only.
 - Final local checks passed 47 Rust tests, strict Clippy, formatting, three extra runs of both loopbacks and 24 JVM tests per Android variant. Both installed files matched the local Windows GNU executable and signed Android release APK. Lint reported zero errors and 14 warnings.
 
+## PC to phone playback investigation, 14 December 2026
+
+The previous hardware run verified packet delivery and recovery. It did not count how often the native output callback exhausted its sample queue. The receiver used the jitter estimate for startup, then steered total queued audio towards 35 ms for 5 ms packets or 40 ms for 10 ms packets. It could also declare a packet missing while the native queue still held enough audio to wait for a reordered packet. A short read from the ring switched the output directly to silence.
+
+The regression test models 30 seconds of 10 ms Windows capture batches and nine delivery pauses of 35–60 ms. All packets eventually arrive, sometimes out of order. The JVM runs the Kotlin packet queue and playout decisions with a model of native consumption and clock correction. The baseline at `5c6de8c` used the same schedule and modeled the service loop. With 192-frame output callbacks and matched clocks, the original 5 ms path ran dry seven times for 5,503 stereo frames (114.6 ms). The 10 ms path ran dry six times for 5,465 frames (113.9 ms) despite zero declared packet losses. Steady delivery had no such gaps.
+
+For field diagnosis, compare the speaker log's missing and dropped packets with callback starvation and device xruns. A late packet, an empty application ring, and a missed hardware deadline are different failures. The [Android low latency audio guide](https://developer.android.com/games/sdk/oboe/low-latency-audio) describes callback constraints and xrun measurements. [AudioRelay's FAQ](https://audiorelay.net/docs/help/faq) describes output and buffering options. These sources do not establish the exact settings or internal algorithm used on a particular phone.
+
+An initial 70 ms target passed the nine-pause test but still ran dry on the physical phone. During a quiet stereo Lossless test with the virtual display running and periodic Android diagnostics, the callback was short 56,179 stereo frames in 27 incidents by packet 8,000. With the display closed and polling removed, it was short 5,592 frames in five incidents by packet 7,500. The latter run showed 10 local drops, zero declared missing packets and zero device xruns. These separate wireless runs do not isolate the overhead of either diagnostic tool.
+
+The next revision retained the Opus target and increased Lossless headroom. The tests use all three presets, 192, 240 and 256 frame callbacks, and sender clock differences of 0 and ±150 ppm. Lossless also passed simulated 90–110 ms delays with a 256-frame callback, with mean queue depth of 125.5–128 ms and no starvation, concealment or drops. The native C++ test separately exercises the actual output ramp, gain, mute, raw PCM concealment and clock controller. Build `android/app/src/test/cpp/speaker_playback_test.cpp` as a standalone C++20 executable with assertions enabled.
+
+Installing additional virtual devices exposed an independent Windows issue. Automatic routing selected an unrelated virtual speaker for microphone rendering and used the cable for speaker capture, bypassing the Windows default output. The word “virtual” alone no longer identifies a cable. Regression tests cover explicit endpoint choices, a second cable and mixed device lists.
+
+### Final wireless playback check
+
+The release builds were installed in place and verified against local SHA-256 hashes. The Android app ran on a temporary virtual display for setup. The display closed before the quiet 40-second stereo signal started. Windows captured its default HDMI output at 48 kHz and the phone used 256-frame output bursts.
+
+At packet 8,000, 39.96 seconds after the first packet, the Lossless receiver reported zero missing or dropped packets, zero callback shortages and zero hardware xruns. It had 132 ms of queued audio. Peak gaps were 89 ms between receives and 42 ms between playout ticks. The receive measurement includes sender, network and receiver scheduling delays.
+
+At stop, all 8,038 packets were accounted for. The final counter showed one continuous 3.395-second empty interval. This is consistent with the source ending, the queue draining and the four-second auto-stop timer expiring. The counter also measures idle silence, so use checkpoints during active playback. A second final-build run was skipped when phone media resumed. This was a single signal test, without a listening comparison or an acoustic latency measurement.
+
 ## Remaining device checks
 
 1. Test the QR scanner and a saved address over a private VPN. Remove the computer during discovery and confirm that it stays disconnected.

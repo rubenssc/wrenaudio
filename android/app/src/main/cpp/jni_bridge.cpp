@@ -73,6 +73,19 @@ JNIEXPORT void JNICALL JNI_AUDIO(nativeUpdateSpeakerDriftHint)(JNIEnv*, jobject,
                                                                jint totalBufferedFrames, jint targetFrames) {
     engine(h)->updateSpeakerBufferHint(totalBufferedFrames, targetFrames);
 }
+JNIEXPORT void JNICALL JNI_AUDIO(nativeGetSpeakerPlaybackStats)(JNIEnv* env, jobject, jlong h, jlongArray out) {
+    if (!out || env->GetArrayLength(out) < 4) return;
+    uint32_t events = 0, callbacks = 0, zeroFrames = 0;
+    int32_t xruns = -1;
+    engine(h)->speakerPlaybackStats(events, callbacks, zeroFrames, xruns);
+    const jlong values[4] = {
+        static_cast<jlong>(events),
+        static_cast<jlong>(callbacks),
+        static_cast<jlong>(zeroFrames),
+        static_cast<jlong>(xruns),
+    };
+    env->SetLongArrayRegion(out, 0, 4, values);
+}
 JNIEXPORT jlong JNICALL JNI_AUDIO(nativeGetLevels)(JNIEnv*, jobject, jlong h) {
     const auto mic = static_cast<uint32_t>(engine(h)->micPeak() * 32768.f);
     const auto spk = static_cast<uint32_t>(engine(h)->speakerPeak() * 32768.f);

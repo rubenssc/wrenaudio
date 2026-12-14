@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Android 11 and later use a notification to resume standby after reboot. Standby waits for Wi-Fi or a default VPN before reconnecting.
 
 ### Fixed
+- Keep extra audio ready on Android for late and reordered packets. Smooth the edges of gaps and limit playback speed correction to 0.15%. The receiver targets 70–115 ms of buffered audio for Opus and 120–150 ms for Lossless. This adds some delay.
+- Keep automatic Windows routing from treating unrelated virtual speakers and microphones as cable endpoints. Explicit selections still take priority.
 - Wait for the phone to bind each speaker stream before sending audio, including when the microphone is already active. Retain up to 40 ms of recent audio during startup and discard stale samples.
 - Forget the old UDP address when both streams stop. Let Windows microphone playout catch up after a late wake before trimming excess buffered audio.
 - Prevent Android from reopening an obsolete audio profile while switching into or out of duplex mode.

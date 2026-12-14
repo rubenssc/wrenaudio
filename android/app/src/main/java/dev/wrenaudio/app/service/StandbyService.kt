@@ -33,7 +33,6 @@ import dev.wrenaudio.app.data.PairedPc
 import dev.wrenaudio.app.data.PairedPcStore
 import dev.wrenaudio.app.data.PreferencesStore
 import dev.wrenaudio.app.net.PcDiscoveryManager
-import dev.wrenaudio.app.protocol.AdaptiveJitterBuffer
 import dev.wrenaudio.app.protocol.AudioPacketCipher
 import dev.wrenaudio.app.protocol.AudioPacketFilter
 import dev.wrenaudio.app.protocol.AudioPacketHeader
@@ -41,7 +40,6 @@ import dev.wrenaudio.app.protocol.CodecPreset
 import dev.wrenaudio.app.protocol.ControlCipher
 import dev.wrenaudio.app.protocol.ControlMessage
 import dev.wrenaudio.app.protocol.HandshakeFrameKind
-import dev.wrenaudio.app.protocol.PopOutcome
 import dev.wrenaudio.app.protocol.ReplayWindow
 import dev.wrenaudio.app.protocol.SessionHandshake
 import dev.wrenaudio.app.protocol.SessionKeys
@@ -995,46 +993,60 @@ class StandbyService : Service() {
         private suspend fun receiveSpeaker(socket: DatagramSocket, audio: NativeAudioEngine, speaker: Speaker) =
             coroutineScope {
                 val frameMs = frameMs(speaker.codec)
-                val jitter = AdaptiveJitterBuffer<SpeakerPacket>(frameMs.toUInt(), 20u, 80u)
-                // More slots than the jitter buffer's maximum 32-packet span.
-                val slots = Array(64) { SpeakerPacket() }
+                val policy = SpeakerPlayoutPolicy<SpeakerPacket>(
+                    frameMs = frameMs,
+                    sampleRate = speaker.codec.sampleRate.toInt(),
+                    rawPcm = speaker.codec == CodecPreset.RawPcm5ms,
+                )
+                // Strictly more slots than the jitter buffer's maximum 96-packet span.
+                val slots = Array(256) { SpeakerPacket() }
                 val streamReplay = ReplayWindow()
                 val jitterLock = Any()
+                val windowPeakTickGapMs = AtomicLong(0L)
+                val sessionPeakTickGapMs = AtomicLong(0L)
+                fun recordMax(target: AtomicLong, value: Long) {
+                    var prev = target.get()
+                    while (value > prev && !target.compareAndSet(prev, value)) {
+                        prev = target.get()
+                    }
+                }
                 val playout = launch(Dispatchers.IO) {
                     val context = currentCoroutineContext()
                     val payload = ByteArray(UDP_BUFFER_SIZE)
                     val periodNs = frameMs * 1_000_000L
                     withAudioThreadPriority {
                         var decodeErrors = 0
-                        val frameSamples = speaker.codec.frameSamples.toInt()
-                        val target = speaker.codec.sampleRate.toInt() * 30 / 1000
+                        val frameSamples = policy.frameSamples
+                        val target = policy.nativeTargetFrames
+                        var lastTickNs = 0L
                         while (context.isActive) {
-                            val deadline = System.nanoTime() + periodNs
-                            var queued = audio.queuedSpeakerFrames()
-                            val jitterFrames = synchronized(jitterLock) {
-                                // Keep ordinary arrival bursts intact even when the estimated target falls.
-                                jitter.trimExcess(80 / frameMs)
-                                jitter.bufferedSpanMs().toInt() * frameSamples / frameMs
+                            val tickNowNs = System.nanoTime()
+                            if (lastTickNs != 0L) {
+                                val tickGapMs = ((tickNowNs - lastTickNs) / 1_000_000L).coerceAtLeast(0L)
+                                recordMax(windowPeakTickGapMs, tickGapMs)
+                                recordMax(sessionPeakTickGapMs, tickGapMs)
                             }
-                            audio.updateSpeakerDriftHint(queued + jitterFrames, target + frameSamples)
+                            lastTickNs = tickNowNs
+                            val deadline = tickNowNs + periodNs
+                            var queued = audio.queuedSpeakerFrames()
+                            val plan = synchronized(jitterLock) { policy.prepareTick(queued) }
+                            if (plan.driftTargetFrames > 0) {
+                                audio.updateSpeakerDriftHint(plan.totalBufferedFrames, plan.driftTargetFrames)
+                            }
                             while (queued < target && context.isActive) {
                                 val packet = synchronized(jitterLock) {
-                                    // The native queue can cover a brief gap between received packets.
-                                    if (queued > 0 && jitter.bufferedSpanMs() == 0u) return@synchronized Int.MIN_VALUE
-                                    val outcome = jitter.pop()
-                                    val source = when (outcome) {
-                                        is PopOutcome.Frame -> outcome.value
-                                        PopOutcome.MissingForPlc -> jitter.peekNext()
-                                        PopOutcome.Underrun -> null
+                                    val kind = policy.popForNative(queued)
+                                    if (kind == SpeakerPopKind.NONE) return@synchronized Int.MIN_VALUE
+                                    val source = policy.poppedFrame
+                                    val size = source?.size ?: 0
+                                    if (source != null && size > 0) {
+                                        source.bytes.copyInto(payload, endIndex = size)
                                     }
-                                    if (outcome == PopOutcome.Underrun) {
-                                        Int.MIN_VALUE
-                                    } else {
-                                        val size = source?.size ?: 0
-                                        if (source != null && size > 0) {
-                                            source.bytes.copyInto(payload, endIndex = size)
-                                        }
-                                        if (outcome == PopOutcome.MissingForPlc) -size else size
+                                    when (kind) {
+                                        SpeakerPopKind.FRAME -> size
+                                        SpeakerPopKind.FEC -> -size
+                                        SpeakerPopKind.PLC -> 0
+                                        SpeakerPopKind.NONE -> Int.MIN_VALUE
                                     }
                                 }
                                 if (packet == Int.MIN_VALUE) break
@@ -1069,6 +1081,9 @@ class StandbyService : Service() {
                 var receivedCount = 0L
                 var decryptErrors = 0
                 var lastBindAt = SystemClock.elapsedRealtime()
+                var lastRxNs = 0L
+                var windowPeakRxGapMs = 0L
+                var sessionPeakRxGapMs = 0L
                 try {
                     AudioPacketCipher(keys.kUdpSpk).use { cipher ->
                         withAudioThreadPriority {
@@ -1106,25 +1121,47 @@ class StandbyService : Service() {
                                     }
                                     null
                                 } ?: continue
+                                val rxNowNs = System.nanoTime()
+                                if (lastRxNs != 0L) {
+                                    val rxGapMs = ((rxNowNs - lastRxNs) / 1_000_000L).coerceAtLeast(0L)
+                                    if (rxGapMs > windowPeakRxGapMs) windowPeakRxGapMs = rxGapMs
+                                    if (rxGapMs > sessionPeakRxGapMs) sessionPeakRxGapMs = rxGapMs
+                                }
+                                lastRxNs = rxNowNs
                                 val (header, size) = opened
                                 val wireFlags = header.flags.toInt()
                                 receivedCount++
                                 val shouldLog = receivedCount == 1L || receivedCount % 500L == 0L
+                                val queuedNow = if (shouldLog) audio.queuedSpeakerFrames() else 0
+                                var totalBufMs = 0
+                                var targetBufMs = 0
                                 val stats = synchronized(jitterLock) {
                                     val dtx = wireFlags and DTX_SILENCE != 0
-                                    if (dtx) jitter.resetTiming()
                                     val slot = slots[header.seq.toInt() and (slots.size - 1)]
-                                    if (jitter.push(header.seq, SystemClock.elapsedRealtime().toULong(), slot)) {
+                                    if (policy.push(header.seq, SystemClock.elapsedRealtime().toULong(), slot, dtx)) {
                                         slot.size = if (dtx) 0 else size
                                         if (slot.size > 0) plaintext.copyInto(slot.bytes, endIndex = slot.size)
                                     }
-                                    if (dtx) jitter.resetTiming()
-                                    if (shouldLog) jitter.stats() else null
+                                    if (shouldLog) {
+                                        totalBufMs = policy.totalBufferedMs(queuedNow)
+                                        targetBufMs = policy.totalTargetMs()
+                                        policy.stats()
+                                    } else {
+                                        null
+                                    }
                                 }
                                 if (stats != null) {
+                                    val playback = audio.speakerPlaybackStats()
+                                    val peakTickGap = windowPeakTickGapMs.getAndSet(0L)
+                                    val peakRxGap = windowPeakRxGapMs
+                                    windowPeakRxGapMs = 0L
                                     Log.i(TAG, "UDP speaker packets received=$receivedCount seq=${header.seq} " +
                                         "payloadBytes=$size missing=${stats.missing} dropped=${stats.dropped} " +
-                                        "jitterMs=${stats.jitterMs} queuedFrames=${audio.queuedSpeakerFrames()}")
+                                        "jitterMs=${stats.jitterMs} queuedFrames=$queuedNow " +
+                                        "totalBufMs=$totalBufMs targetBufMs=$targetBufMs " +
+                                        "peakRxGapMs=$peakRxGap peakTickGapMs=$peakTickGap " +
+                                        "starveEvents=${playback.starvationEvents} starveZeroFrames=${playback.starvationZeroFrames} " +
+                                        "deviceXruns=${playback.deviceXruns}")
                                 }
                             }
                         }
@@ -1136,6 +1173,22 @@ class StandbyService : Service() {
                     throw e
                 } finally {
                     playout.cancel()
+                    val queuedFinal = audio.queuedSpeakerFrames()
+                    var totalBufMs = 0
+                    var targetBufMs = 0
+                    val finalStats = synchronized(jitterLock) {
+                        totalBufMs = policy.totalBufferedMs(queuedFinal)
+                        targetBufMs = policy.totalTargetMs()
+                        policy.stats()
+                    }
+                    val playback = audio.speakerPlaybackStats()
+                    Log.i(TAG, "Speaker stream stopped: stream=${speaker.id} codec=${speaker.codec} " +
+                        "received=$receivedCount missing=${finalStats.missing} dropped=${finalStats.dropped} " +
+                        "jitterMs=${finalStats.jitterMs} queuedFrames=$queuedFinal " +
+                        "totalBufMs=$totalBufMs targetBufMs=$targetBufMs " +
+                        "maxRxGapMs=$sessionPeakRxGapMs maxTickGapMs=${sessionPeakTickGapMs.get()} " +
+                        "starveEvents=${playback.starvationEvents} starveCallbacks=${playback.starvationCallbacks} " +
+                        "starveZeroFrames=${playback.starvationZeroFrames} deviceXruns=${playback.deviceXruns}")
                 }
             }
     }

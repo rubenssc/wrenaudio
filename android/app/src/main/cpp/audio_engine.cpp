@@ -15,9 +15,7 @@
 #define WREN_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "WrenAudio", __VA_ARGS__)
 
 namespace {
-constexpr int Rate = 48000;
-constexpr uint32_t PlaybackCapacity = 8192;
-constexpr int MaxResampledFrames = 480 + 8;
+constexpr int Rate = SpeakerPlaybackPipeline::Rate;
 static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t));
 static_assert(alignof(std::atomic<uint32_t>) >= alignof(uint32_t));
 static_assert(std::atomic<bool>::is_always_lock_free);
@@ -144,9 +142,7 @@ void AudioEngine::setSpeakerGain(float gain) {
 }
 
 int AudioEngine::queuedSpeakerFrames() const {
-    const auto samples = playback_.size();
-    // An observer can race the consumer or a ring reset.
-    return samples <= PlaybackCapacity ? static_cast<int>(samples) / 2 : 0;
+    return speakerPlayback_.queuedFrames();
 }
 
 bool AudioEngine::switchStreams() {
@@ -265,12 +261,7 @@ void AudioEngine::closeStreams() {
         }
     }
     capture_.clear();
-    playback_.clear();
-    std::fill_n(lastSpeakerPcm_, 960, 0);
-    plcFade_ = 1.f;
-    hasSpeakerHistory_ = false;
-    speakerPhase_ = driftErrorMs_ = driftIntegral_ = 0.;
-    driftRatio_ = 1.;
+    speakerPlayback_.reset();
     lastMicSilent_.store(false, std::memory_order_relaxed);
     micPeak_.store(0, std::memory_order_relaxed);
     speakerPeak_.store(0, std::memory_order_relaxed);
@@ -352,18 +343,8 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream* stream, vo
     } else {
         auto* pcm = static_cast<int16_t*>(data);
         if (latencyTuner_) (void)latencyTuner_->tune();
-        const uint32_t count = frames * 2;
-        const auto copied = playback_.pop(pcm, count);
         const float gain = speakerGain_.load(std::memory_order_relaxed);
-        if (gain == 0.f) {
-            std::fill_n(pcm, count, 0);
-        } else {
-            std::fill(pcm + copied, pcm + count, 0);
-            for (uint32_t i = 0; i < copied; ++i) {
-                pcm[i] = static_cast<int16_t>(pcm[i] * gain);
-                peak = std::max(peak, std::abs(int(pcm[i])));
-            }
-        }
+        peak = speakerPlayback_.renderOutput(pcm, frames, gain);
         speakerPeak_.store(peak / 32768.f, std::memory_order_relaxed);
     }
     return oboe::DataCallbackResult::Continue;
@@ -435,19 +416,28 @@ bool AudioEngine::speakerPlc() {
 
 void AudioEngine::updateSpeakerBufferHint(int totalBufferedFrames, int targetFrames) {
     std::lock_guard lock(speakerWriteMutex_);
-    if (!speaker_.samples || totalBufferedFrames <= 0 || targetFrames <= 0) return;
-    const double errorMs = (static_cast<double>(totalBufferedFrames) - targetFrames) / (Rate / 1000);
-    // Follow persistent clock skew without changing pitch on each packet burst.
-    driftErrorMs_ += .025 * (errorMs - driftErrorMs_);
-    driftIntegral_ = std::clamp(driftIntegral_ + driftErrorMs_ * .000001, -.003, .003);
-    const double command = std::clamp(driftErrorMs_ * .00010 + driftIntegral_, -.004, .004);
-    driftRatio_ += .08 * (1. + command - driftRatio_);
+    speakerPlayback_.updateBufferHint(totalBufferedFrames, targetFrames, speaker_.samples);
+}
+
+void AudioEngine::speakerPlaybackStats(uint32_t& starvationEvents, uint32_t& starvationCallbacks,
+                                       uint32_t& starvationZeroFrames, int32_t& deviceXruns) {
+    const auto s = speakerPlayback_.starvationStats();
+    starvationEvents = s.events;
+    starvationCallbacks = s.callbacks;
+    starvationZeroFrames = s.zeroFrames;
+    int32_t xruns = -1;
+    std::lock_guard lock(mutex_);
+    if (output_) {
+        const auto result = output_->getXRunCount();
+        if (result) xruns = result.value();
+    }
+    deviceXruns = xruns;
 }
 
 bool AudioEngine::decodeSpeaker(const uint8_t* src, int bytes, bool fec) {
     const int n = speaker_.samples;
     // Do not advance decoder, PLC or resampler state for an unqueueable frame.
-    if (!n || playback_.size() > PlaybackCapacity - 2 * MaxResampledFrames) return false;
+    if (!n || !speakerPlayback_.hasRoomForFrame()) return false;
     static std::atomic<int> decodeErrors{0};
     const auto shouldLogDecodeError = [] {
         int count = decodeErrors.load(std::memory_order_relaxed);
@@ -460,36 +450,11 @@ bool AudioEngine::decodeSpeaker(const uint8_t* src, int bytes, bool fec) {
     };
     int16_t pcm[960];
     if (speaker_.raw) {
-        if (src && bytes != n * 4) {
+        if (!speakerPlayback_.decodeRawPcm(src, bytes, n, pcm)) {
             if (shouldLogDecodeError()) {
                 WREN_LOGW("Raw PCM speaker payload size mismatch: bytes=%d expected=%d", bytes, n * 4);
             }
             return false;
-        }
-        if (src) {
-            for (int i = 0; i < n * 2; ++i) {
-                pcm[i] = static_cast<int16_t>(src[2 * i] | (src[2 * i + 1] << 8));
-            }
-            std::copy_n(pcm, n * 2, lastSpeakerPcm_);
-            plcFade_ = 1.f;
-        } else if (plcFade_ <= 0.f) {
-            std::fill_n(pcm, n * 2, 0);
-        } else {
-            constexpr float Pi = 3.14159265358979323846f;
-            const float end = std::max(0.f, plcFade_ - (1.f / 3.f + 1.e-6f));
-            const float startGain = .5f - .5f * std::cos(Pi * plcFade_);
-            for (int i = 0; i < n; ++i) {
-                const float t = static_cast<float>(i) / (n - 1);
-                const float gain = .5f - .5f * std::cos(Pi * (plcFade_ + t * (end - plcFade_)));
-                const float taper = .5f + .5f * std::cos(Pi * t);
-                for (int ch = 0; ch < 2; ++ch) {
-                    const float correction = (int(lastSpeakerPcm_[(n - 1) * 2 + ch]) -
-                                              lastSpeakerPcm_[ch]) * startGain * taper;
-                    pcm[i * 2 + ch] = static_cast<int16_t>(
-                        std::clamp(lastSpeakerPcm_[i * 2 + ch] * gain + correction, -32768.f, 32767.f));
-                }
-            }
-            plcFade_ = end;
         }
     } else {
         const int decoded = opus_decode(decoder_, src, bytes, pcm, n, fec ? 1 : 0);
@@ -501,46 +466,5 @@ bool AudioEngine::decodeSpeaker(const uint8_t* src, int bytes, bool fec) {
             return false;
         }
     }
-    return queueSpeaker(pcm, n);
-}
-
-bool AudioEngine::queueSpeaker(const int16_t* pcm, int frames) {
-    // Two frames of constant lookbehind allow a symmetric cubic kernel even
-    // at the packet boundary. Preserve four stereo samples and fractional phase.
-    if (!hasSpeakerHistory_) {
-        for (int i = 0; i < 4; ++i) std::copy_n(pcm, 2, speakerHistory_ + i * 2);
-        hasSpeakerHistory_ = true;
-    }
-    int16_t out[MaxResampledFrames * 2];
-    int count = 0;
-    const bool nominal = std::abs(driftRatio_ - 1.) < 1.e-6;
-    if (nominal && speakerPhase_ < 1.e-6) {
-        std::copy_n(speakerHistory_ + 4, 4, out);
-        std::copy_n(pcm, (frames - 2) * 2, out + 4);
-        count = frames;
-        speakerPhase_ = 0.;
-    } else {
-        const auto sample = [&](int index, int ch) -> double {
-            return index < 0 ? speakerHistory_[(index + 4) * 2 + ch] : pcm[index * 2 + ch];
-        };
-        // Ease back to integer phase instead of snapping when drift settles.
-        const int limit = nominal ? frames - static_cast<int>(speakerPhase_) : MaxResampledFrames;
-        const double step = nominal ? (frames - speakerPhase_) / limit : driftRatio_;
-        while (count < limit && (nominal || speakerPhase_ < frames)) {
-            const int i = static_cast<int>(speakerPhase_);
-            const double t = speakerPhase_ - i;
-            for (int ch = 0; ch < 2; ++ch) {
-                const double a = sample(i - 3, ch), b = sample(i - 2, ch);
-                const double c = sample(i - 1, ch), d = sample(i, ch);
-                const double x = b + .5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d +
-                                                           t * (3 * (b - c) + d - a)));
-                out[count * 2 + ch] = static_cast<int16_t>(std::clamp(x, -32768., 32767.));
-            }
-            ++count;
-            speakerPhase_ += step;
-        }
-        speakerPhase_ = nominal ? 0. : std::max(0., speakerPhase_ - frames);
-    }
-    std::copy_n(pcm + (frames - 4) * 2, 8, speakerHistory_);
-    return playback_.push(out, count * 2);
+    return speakerPlayback_.queueFrame(pcm, n);
 }

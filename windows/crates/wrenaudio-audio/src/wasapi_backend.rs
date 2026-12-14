@@ -966,6 +966,15 @@ fn monitor_loop(
     }
 }
 
+fn is_virtual_cable_hint(name: &str, channels: u16) -> bool {
+    let upper = name.to_ascii_uppercase();
+    !upper.contains("16CH")
+        && (channels == 0 || channels <= 2)
+        && ["CABLE", "VB-AUDIO"]
+            .iter()
+            .any(|part| upper.contains(part))
+}
+
 impl AudioBackend for WasapiBackend {
     fn list_endpoints(&self) -> Result<Vec<AudioEndpointInfo>, AudioError> {
         let _apartment = Apartment::enter()?;
@@ -1003,12 +1012,7 @@ impl AudioBackend for WasapiBackend {
                     Ok((raw.nSamplesPerSec, raw.nChannels))
                 })()
                 .unwrap_or((0, 0));
-                let upper = name.to_ascii_uppercase();
-                let is_virtual_hint = !upper.contains("16CH")
-                    && (channels == 0 || channels <= 2)
-                    && ["CABLE", "VB-AUDIO", "VIRTUAL"]
-                        .iter()
-                        .any(|part| upper.contains(part));
+                let is_virtual_hint = is_virtual_cable_hint(&name, channels);
                 let is_default = default_id.as_deref() == Some(id.as_str());
                 result.push(AudioEndpointInfo {
                     id,
@@ -1140,5 +1144,27 @@ mod tests {
             assert_pair(impulse_mix(8, mask, 6), [w, 0.0]); // SL
             assert_pair(impulse_mix(8, mask, 7), [0.0, w]); // SR
         }
+    }
+
+    #[test]
+    fn virtual_cable_hint_excludes_bare_virtual_devices_and_multichannel_cables() {
+        assert!(!is_virtual_cable_hint("Virtual Speakers", 2));
+        assert!(!is_virtual_cable_hint("Virtual Mic", 1));
+        assert!(!is_virtual_cable_hint("App Virtual Audio Device", 2));
+        assert!(!is_virtual_cable_hint(
+            "CABLE In 16ch (VB-Audio Virtual Cable)",
+            2
+        ));
+        assert!(!is_virtual_cable_hint("VB-Audio Cable 8ch", 8));
+        assert!(is_virtual_cable_hint(
+            "CABLE Input (VB-Audio Virtual Cable)",
+            2
+        ));
+        assert!(is_virtual_cable_hint(
+            "CABLE Output (VB-Audio Virtual Cable)",
+            2
+        ));
+        assert!(is_virtual_cable_hint("CABLE-A Input (VB-Audio Cable A)", 2));
+        assert!(is_virtual_cable_hint("VB-Audio Hi-Fi Cable Input", 0));
     }
 }

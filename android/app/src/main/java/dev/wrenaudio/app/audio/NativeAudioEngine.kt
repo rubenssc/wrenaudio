@@ -5,6 +5,13 @@ import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 
+data class SpeakerPlaybackStats(
+    val starvationEvents: Long = 0L,
+    val starvationCallbacks: Long = 0L,
+    val starvationZeroFrames: Long = 0L,
+    val deviceXruns: Int = -1,
+)
+
 class NativeAudioEngine : AutoCloseable {
     private val micBuffer = ByteBuffer.allocateDirect(4096)
     private val speakerBuffer = ByteBuffer.allocateDirect(4096)
@@ -117,6 +124,20 @@ class NativeAudioEngine : AutoCloseable {
         nativeUpdateSpeakerDriftHint(it, totalBufferedFrames, targetFrames)
     }
 
+    fun speakerPlaybackStats(): SpeakerPlaybackStats {
+        val values = LongArray(4) { -1L }
+        withHandle {
+            nativeGetSpeakerPlaybackStats(it, values)
+            return SpeakerPlaybackStats(
+                starvationEvents = values[0],
+                starvationCallbacks = values[1],
+                starvationZeroFrames = values[2],
+                deviceXruns = values[3].toInt(),
+            )
+        }
+        return SpeakerPlaybackStats()
+    }
+
     /** Upper and lower halves contain the mic and speaker peaks in Q15 units. */
     fun packedLevels(): Long {
         withHandle { return nativeGetLevels(it) }
@@ -160,6 +181,7 @@ class NativeAudioEngine : AutoCloseable {
     private external fun nativeWriteEncodedSpeakerFrame(handle: Long, buffer: ByteBuffer, size: Int): Boolean
     private external fun nativeWriteEncodedSpeakerFec(handle: Long, buffer: ByteBuffer, size: Int): Boolean
     private external fun nativeUpdateSpeakerDriftHint(handle: Long, totalBufferedFrames: Int, targetFrames: Int)
+    private external fun nativeGetSpeakerPlaybackStats(handle: Long, out: LongArray)
     private external fun nativeDecodeSpeakerPlc(handle: Long): Boolean
     private external fun nativeGetLevels(handle: Long): Long
 

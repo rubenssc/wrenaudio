@@ -127,12 +127,20 @@ class AdaptiveJitterBuffer<T : Any>(
         return true
     }
 
-    /** Call once per codec frame on the playout clock. */
-    fun pop(): PopOutcome<T> {
+    /**
+     * Call once per codec frame on the playout clock.
+     * When [allowImmediateStart] is true, an external prefill gate owns startup depth
+     * and playback may begin as soon as any frame is queued.
+     */
+    fun pop(allowImmediateStart: Boolean = false): PopOutcome<T> {
         val origin = next
         if (hasNext) {
             if (!playing) {
-                playing = queuedSpanFrames().toUInt() >= depth(targetDepthMs)
+                playing = if (allowImmediateStart) {
+                    len > 0
+                } else {
+                    queuedSpanFrames().toUInt() >= depth(targetDepthMs)
+                }
             }
             if (playing && len != 0) {
                 hasPlayed = true
