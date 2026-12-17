@@ -213,11 +213,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pairManually(ip: String, port: String, pin: String) {
-        val host = ip.trim().removeSurrounding("[", "]")
-        val number = port.toIntOrNull()
-        if (host.isEmpty() || host.length > 253 || host.any { it.isWhitespace() || it in "/?#@" } ||
-            number == null || number !in 1..65535 || pin.length != 6 || pin.any { it !in '0'..'9' }) {
-            pairingError("Enter a host, a valid port, and a six-digit PIN.")
+        val host = validateManualHost(ip, allowBlank = false)
+        val number = parseValidPort(port)
+        if (host == null || number == null || !isValidPin(pin)) {
+            pairingError("Enter a host, a valid port (1–65535), and a six-digit PIN.")
             return
         }
         pair { onCode ->
@@ -340,8 +339,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateManualHost(id: String, host: String) = editPcs {
-        val clean = host.trim().removeSurrounding("[", "]")
-        require(clean.length <= 253 && clean.none { it.isWhitespace() || it in "/?#@" })
+        val clean = requireNotNull(validateManualHost(host, allowBlank = true))
         pcs.list().firstOrNull { it.id == id }?.let {
             pcs.upsert(it.copy(manualHost = clean.ifEmpty { null }))
         }

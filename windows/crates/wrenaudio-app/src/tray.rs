@@ -22,12 +22,14 @@ impl TrayState {
         if !matches!(s.connection, ConnectionStatus::Connected { .. }) {
             return Self::Offline;
         }
-        let mic_muted = s.phone_privacy_muted || s.config.mic_override == OverrideMode::Muted;
-        let speaker_muted =
-            s.phone_privacy_muted || s.config.speaker_override == OverrideMode::Muted;
+        let mic_disabled = s.config.mic_render_endpoint_id.as_deref() == Some("");
+        let speaker_disabled = s.speaker_disabled(&s.config);
+        let mic_muted = !mic_disabled
+            && (s.phone_privacy_muted || s.config.mic_override == OverrideMode::Muted);
+        let speaker_muted = !speaker_disabled && s.config.speaker_override == OverrideMode::Muted;
         match (
-            s.mic_active && !mic_muted,
-            s.speaker_active && !speaker_muted,
+            !mic_disabled && s.mic_active && !mic_muted,
+            !speaker_disabled && s.speaker_active && !speaker_muted,
         ) {
             (true, true) => Self::Duplex,
             (true, false) => Self::Mic,
@@ -40,11 +42,28 @@ impl TrayState {
     pub fn label(self) -> &'static str {
         match self {
             Self::Offline => "Offline",
-            Self::Standby => "Standby",
-            Self::Mic => "Mic Live",
-            Self::Speaker => "Speaker Live",
-            Self::Duplex => "Duplex Live",
+            Self::Standby => "Ready",
+            Self::Mic => "Microphone live",
+            Self::Speaker => "Speaker live",
+            Self::Duplex => "Two-way audio",
             Self::Muted => "Muted",
+        }
+    }
+
+    pub fn tooltip(snapshot: &RuntimeSnapshot) -> String {
+        let state = Self::from_snapshot(snapshot);
+        match &snapshot.connection {
+            ConnectionStatus::Offline => "WrenAudio - Offline".to_owned(),
+            ConnectionStatus::Listening => {
+                if snapshot.config.paired_phones.is_empty() {
+                    "WrenAudio - Not paired".to_owned()
+                } else {
+                    "WrenAudio - Waiting for phone".to_owned()
+                }
+            }
+            ConnectionStatus::Connected { phone_name, .. } => {
+                format!("WrenAudio - {} ({phone_name})", state.label())
+            }
         }
     }
 
@@ -117,15 +136,16 @@ pub struct ConsoleTray {
     speaker: Vec<(OverrideMode, CheckMenuItem)>,
     autostart: CheckMenuItem,
     state: TrayState,
+    tooltip: String,
 }
 
 impl ConsoleTray {
     pub fn new(window: ConsoleWindow, autostart_enabled: bool) -> Result<Self, Box<dyn Error>> {
         let menu = Menu::new();
-        let open = MenuItem::new("Open Console", true, None);
-        let mic_menu = Submenu::new("Mic", true);
+        let open = MenuItem::new("Open console", true, None);
+        let mic_menu = Submenu::new("Microphone", true);
         let speaker_menu = Submenu::new("Speaker", true);
-        let pair = MenuItem::new("Pair Phone", true, None);
+        let pair = MenuItem::new("Pair phone", true, None);
         let autostart = CheckMenuItem::new("Start with Windows", true, autostart_enabled, None);
         let quit = MenuItem::new("Quit", true, None);
         let separator_a = PredefinedMenuItem::separator();
@@ -150,10 +170,11 @@ impl ConsoleTray {
         ])?;
 
         let state = TrayState::Offline;
+        let tooltip = "WrenAudio - Offline".to_owned();
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
-            .with_tooltip("WrenAudio - Offline")
+            .with_tooltip(&tooltip)
             .with_icon(state.icon()?)
             .build()?;
         let (send, actions) = mpsc::channel();
@@ -180,6 +201,7 @@ impl ConsoleTray {
             speaker,
             autostart,
             state,
+            tooltip,
         })
     }
 
@@ -193,10 +215,12 @@ impl ConsoleTray {
             if let Ok(icon) = state.icon() {
                 let _ = self.icon.set_icon(Some(icon));
             }
-            let _ = self
-                .icon
-                .set_tooltip(Some(format!("WrenAudio - {}", state.label())));
             self.state = state;
+        }
+        let tooltip = TrayState::tooltip(snapshot);
+        if tooltip != self.tooltip {
+            let _ = self.icon.set_tooltip(Some(&tooltip));
+            self.tooltip = tooltip;
         }
         for (options, selected) in [
             (&self.mic, snapshot.config.mic_override),
@@ -503,5 +527,62 @@ mod tests {
             assert!(icon.as_chunks::<4>().0.iter().any(|p| p[3] == 0));
             assert!(images[..i].iter().all(|other| other != icon));
         }
+    }
+
+    #[test]
+    fn phone_privacy_mute_only_affects_microphone() {
+        let mut snapshot = RuntimeSnapshot::offline(wrenaudio_net::AppConfig::default(), None);
+        snapshot.connection = ConnectionStatus::Connected {
+            phone_id: "phone-1".into(),
+            phone_name: "Pixel".into(),
+        };
+        snapshot.phone_privacy_muted = true;
+        snapshot.speaker_active = true;
+        assert_eq!(TrayState::from_snapshot(&snapshot), TrayState::Speaker);
+        assert_eq!(
+            TrayState::tooltip(&snapshot),
+            "WrenAudio - Speaker live (Pixel)"
+        );
+
+        snapshot.speaker_active = false;
+        assert_eq!(TrayState::from_snapshot(&snapshot), TrayState::Muted);
+    }
+
+    #[test]
+    fn disabled_stream_does_not_mark_tray_muted() {
+        let config = wrenaudio_net::AppConfig {
+            mic_render_endpoint_id: Some(String::new()),
+            mic_override: OverrideMode::Muted,
+            ..Default::default()
+        };
+        let mut snapshot = RuntimeSnapshot::offline(config, None);
+        snapshot.connection = ConnectionStatus::Connected {
+            phone_id: "phone-1".into(),
+            phone_name: "Pixel".into(),
+        };
+        assert_eq!(TrayState::from_snapshot(&snapshot), TrayState::Standby);
+    }
+
+    #[test]
+    fn tooltip_distinguishes_offline_waiting_and_unpaired() {
+        let mut snapshot = RuntimeSnapshot::offline(wrenaudio_net::AppConfig::default(), None);
+        assert_eq!(TrayState::tooltip(&snapshot), "WrenAudio - Offline");
+
+        snapshot.connection = ConnectionStatus::Listening;
+        assert_eq!(TrayState::tooltip(&snapshot), "WrenAudio - Not paired");
+
+        snapshot
+            .config
+            .paired_phones
+            .push(wrenaudio_net::PairedPhone {
+                id: "phone-1".into(),
+                name: "Pixel".into(),
+                public_key_b64: String::new(),
+                paired_at_unix: 0,
+            });
+        assert_eq!(
+            TrayState::tooltip(&snapshot),
+            "WrenAudio - Waiting for phone"
+        );
     }
 }

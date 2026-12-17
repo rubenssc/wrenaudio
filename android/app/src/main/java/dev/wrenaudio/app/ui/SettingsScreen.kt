@@ -20,6 +20,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import dev.wrenaudio.app.data.AppPreferences
 import dev.wrenaudio.app.protocol.CodecPreset
@@ -40,9 +43,9 @@ private val MicGainRange = -12f..24f
 private data class QualityMode(val codec: CodecPreset, val label: String, val description: String, val icon: ImageVector)
 
 private val AudioQualityModes = listOf(
-    QualityMode(CodecPreset.Opus5ms, "Fast", "Lowest delay. Best on strong, stable Wi-Fi.", WrenIcons.Speed),
-    QualityMode(CodecPreset.Opus10ms, "Balanced", "Recommended. Clear sound that copes with weaker Wi-Fi.", WrenIcons.Tune),
-    QualityMode(CodecPreset.RawPcm5ms, "Lossless", "Uncompressed. Uses the most bandwidth.", WrenIcons.GraphicEq),
+    QualityMode(CodecPreset.Opus5ms, "Fast", "Favors low delay. Best on strong, stable Wi-Fi.", WrenIcons.Speed),
+    QualityMode(CodecPreset.Opus10ms, "Balanced", "Recommended. Clear sound that handles weaker Wi-Fi.", WrenIcons.Tune),
+    QualityMode(CodecPreset.RawPcm5ms, "Lossless", "Uncompressed. Uses more bandwidth and adds delay.", WrenIcons.GraphicEq),
 )
 
 @Composable
@@ -69,13 +72,28 @@ fun SettingsScreen(
             GroupCard(Modifier.selectableGroup()) {
                 AudioQualityModes.forEachIndexed { index, (codec, label, description, icon) ->
                     if (index > 0) InsetDivider()
+                    val isSelected = codec == selected
                     ListRow(
                         icon, label, description,
-                        modifier = Modifier.selectable(selected = codec == selected, enabled = canChange,
-                            role = Role.RadioButton) { onAudioQualityChange(codec) },
-                        titleColor = if (canChange || codec == selected) colors.textPrimary else colors.textSecondary,
+                        modifier = Modifier
+                            .selectable(
+                                selected = isSelected,
+                                enabled = canChange,
+                                role = Role.RadioButton,
+                            ) { onAudioQualityChange(codec) }
+                            .semantics {
+                                stateDescription = if (isSelected) "Selected" else "Not selected"
+                            },
+                        tone = if (isSelected) IconTone.Live else IconTone.Neutral,
+                        titleColor = if (canChange || isSelected) colors.textPrimary else colors.textSecondary,
                         trailing = {
-                            if (codec == selected) Icon(Icons.Rounded.Check, null, tint = colors.textPrimary)
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = colors.live,
+                                )
+                            }
                         },
                     )
                 }
@@ -87,16 +105,22 @@ fun SettingsScreen(
         }
         SettingsSection("Microphone") {
             val gain = preferences.micGainDb.takeIf { it.isFinite() }?.coerceIn(MicGainRange) ?: 0f
+            val gainText = String.format(Locale.ROOT, "%+.1f dB", gain)
             ListRow(WrenIcons.Mic, "Boost", trailing = {
-                Text(String.format(Locale.ROOT, "%+.1f dB", gain), style = WrenTheme.type.telemetry,
-                    color = colors.textSecondary)
+                Text(gainText, style = WrenTheme.type.telemetry, color = colors.textSecondary)
             })
             Slider(
                 value = gain,
                 onValueChange = onGainPreview,
                 onValueChangeFinished = onGainCommit,
                 valueRange = MicGainRange,
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                    .semantics {
+                        contentDescription = "Microphone boost"
+                        stateDescription = gainText
+                    },
                 colors = SliderDefaults.colors(
                     thumbColor = colors.textPrimary,
                     activeTrackColor = colors.textPrimary,

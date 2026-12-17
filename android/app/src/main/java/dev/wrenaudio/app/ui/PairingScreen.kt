@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -50,15 +53,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -73,7 +80,6 @@ import dev.wrenaudio.app.ui.components.PrimaryButton
 import dev.wrenaudio.app.ui.components.QuietField
 import dev.wrenaudio.app.ui.components.RoundIconAction
 import dev.wrenaudio.app.ui.components.SecondaryButton
-import dev.wrenaudio.app.ui.components.SectionGap
 import dev.wrenaudio.app.ui.components.SegmentedControl
 import dev.wrenaudio.app.ui.theme.WrenIcons
 import dev.wrenaudio.app.ui.theme.WrenTheme
@@ -100,53 +106,115 @@ fun PairingScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = WrenTheme.colors
+    val showManual = state.verificationCode == null && state.tab == PairingTab.Manual
+    val validation = if (showManual) validateManualPairing(input.host, input.port, input.pin) else null
+
     Column(
-        modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(SectionGap),
+        modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            RoundIconAction(Icons.Rounded.Close, "Close", onClose, enabled = true)
-            Text(
-                if (state.verificationCode != null) "Confirm pairing" else "Pair a computer",
-                style = WrenTheme.type.display,
-                color = colors.textPrimary,
-            )
-            if (state.verificationCode == null) {
-                Text("On your PC, open WrenAudio and choose Pair phone.",
-                    style = WrenTheme.type.body, color = colors.textSecondary)
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RoundIconAction(Icons.Rounded.Close, "Close", onClose, enabled = true)
+                Text(
+                    if (state.verificationCode != null) "Confirm pairing" else "Pair a computer",
+                    style = WrenTheme.type.display,
+                    color = colors.textPrimary,
+                )
+                if (state.verificationCode == null) {
+                    Text(
+                        "Choose Pair phone in WrenAudio on Windows.",
+                        style = WrenTheme.type.body,
+                        color = colors.textSecondary,
+                    )
+                }
+            }
+
+            val code = state.verificationCode
+            if (code != null) {
+                VerificationPane(code, state.awaitingPhoneConfirmation, onConfirmCode, onClose)
+            } else {
+                SegmentedControl(
+                    options = listOf("Scan code", "Enter code"),
+                    selected = state.tab.ordinal,
+                    onSelect = { onTab(PairingTab.entries[it]) },
+                    enabled = !state.connecting,
+                )
+
+                if (state.tab == PairingTab.Scan) {
+                    ScanPane(state, cameraGranted, onQr, onScanFailure, onCameraPermission, onRetry)
+                } else {
+                    val fontScale = LocalDensity.current.fontScale
+                    val hostField: @Composable (Modifier) -> Unit = { fieldModifier ->
+                        QuietField(
+                            input.host,
+                            { onInput(input.copy(host = it.take(253))) },
+                            "PC address",
+                            KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            modifier = fieldModifier,
+                            placeholder = "192.168.1.20",
+                            enabled = !state.connecting,
+                        )
+                    }
+                    val portField: @Composable (Modifier) -> Unit = { fieldModifier ->
+                        QuietField(
+                            input.port,
+                            { onInput(input.copy(port = digits(it, 5))) },
+                            "Port",
+                            KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = fieldModifier,
+                            enabled = !state.connecting,
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val stackFields = maxWidth < 320.dp || fontScale > 1.3f
+                            if (stackFields) {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    hostField(Modifier.fillMaxWidth())
+                                    portField(Modifier.fillMaxWidth())
+                                }
+                            } else {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    hostField(Modifier.weight(1f))
+                                    portField(Modifier.width(112.dp))
+                                }
+                            }
+                        }
+                        PinField(input.pin, { onInput(input.copy(pin = it)) }, enabled = !state.connecting)
+                    }
+                }
             }
         }
 
-        val code = state.verificationCode
-        if (code != null) {
-            VerificationPane(code, state.awaitingPhoneConfirmation, onConfirmCode, onClose)
-        } else {
-            SegmentedControl(
-                options = listOf("Scan code", "Enter code"),
-                selected = state.tab.ordinal,
-                onSelect = { onTab(PairingTab.entries[it]) },
-                enabled = !state.connecting,
-            )
-
-            if (state.tab == PairingTab.Scan) {
-                ScanPane(state, cameraGranted, onQr, onScanFailure, onCameraPermission, onRetry)
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        QuietField(input.host, { onInput(input.copy(host = it.take(253))) }, "PC address",
-                            KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.weight(1f),
-                            placeholder = "192.168.1.20", enabled = !state.connecting)
-                        QuietField(input.port, { onInput(input.copy(port = digits(it, 5))) }, "Port",
-                            KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(112.dp),
-                            enabled = !state.connecting)
-                    }
-                    PinField(input.pin, { onInput(input.copy(pin = it)) }, enabled = !state.connecting)
-                    state.error?.let { PairingError(it) }
-                    PrimaryButton("Pair", onPair, Modifier.fillMaxWidth(),
-                        enabled = input.host.isNotBlank() && input.port.isNotBlank() && input.pin.length == 6,
-                        loading = state.connecting)
-                }
+        if (showManual && validation != null) {
+            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(colors.background)
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val activeError = state.error ?: validation.hostError ?: validation.portError
+                activeError?.let { PairingError(it) }
+                PrimaryButton(
+                    "Pair",
+                    onPair,
+                    Modifier.fillMaxWidth(),
+                    enabled = validation.isValid,
+                    loading = state.connecting,
+                )
             }
         }
     }
@@ -166,17 +234,26 @@ private fun VerificationPane(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Box(
+        BoxWithConstraints(
             Modifier.fillMaxWidth().background(colors.surfaceRaised, shape)
                 .border(1.dp, colors.hairline, shape)
-                .padding(horizontal = 20.dp, vertical = 24.dp),
+                .padding(horizontal = 16.dp, vertical = 22.dp),
             contentAlignment = Alignment.Center,
         ) {
+            val fontSize = if (maxWidth < 300.dp) 24.sp else 28.sp
             Text(
                 code,
-                style = WrenTheme.type.display.copy(fontFamily = FontFamily.Monospace),
+                style = WrenTheme.type.status.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = fontSize,
+                    lineHeight = fontSize * 1.25f,
+                    letterSpacing = 2.sp,
+                ),
                 color = colors.textPrimary,
                 textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (awaitingPhoneConfirmation) {
@@ -273,24 +350,36 @@ private fun PinField(value: String, onValueChange: (String) -> Unit, enabled: Bo
             value,
             { onValueChange(digits(it, 6)) },
             modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
-                .semantics { contentDescription = "PIN" },
+                .semantics {
+                    contentDescription = "Six-digit PIN"
+                    stateDescription = "${value.length} of 6 digits entered"
+                },
             enabled = enabled,
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             decorationBox = { inner ->
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val digitWidth = minOf(48.dp, maxWidth / 6f)
+                    val gap = if (maxWidth < 312.dp) 4.dp else 8.dp
+                    val digitWidth = ((maxWidth - gap * 5) / 6f).coerceIn(36.dp, 48.dp)
                     Row(
                         Modifier.fillMaxWidth().clearAndSetSemantics {},
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
                     ) {
                         repeat(6) { index ->
                             val active = focused && index == value.length.coerceAtMost(5)
-                            Box(Modifier.size(digitWidth, 56.dp).background(colors.surfaceRaised, shape)
-                                .border(1.dp, if (active) colors.textPrimary else colors.hairline, shape),
-                                contentAlignment = Alignment.Center) {
-                                Text(value.getOrNull(index)?.toString().orEmpty(),
-                                    style = WrenTheme.type.title, color = colors.textPrimary)
+                            Box(
+                                Modifier
+                                    .width(digitWidth)
+                                    .heightIn(min = 52.dp)
+                                    .background(colors.surfaceRaised, shape)
+                                    .border(1.dp, if (active) colors.textPrimary else colors.hairline, shape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    value.getOrNull(index)?.toString().orEmpty(),
+                                    style = WrenTheme.type.title,
+                                    color = colors.textPrimary,
+                                )
                             }
                         }
                     }

@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
                     onScanFailure = model::cameraUnavailable, onRetry = model::retryScanning,
                     onPair = { model.pairManually(state.manualPairing.host, state.manualPairing.port, state.manualPairing.pin) },
                     onConfirmCode = model::confirmManualPairing,
-                    modifier = content.imePadding())
+                    modifier = content)
             } else {
                 Box(content.recordLiquidGlassBackdrop(backdrop)) {
                     Crossfade(state.tab, animationSpec = tween(180), label = "Main tab") { tab ->

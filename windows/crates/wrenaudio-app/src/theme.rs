@@ -81,7 +81,9 @@ pub fn tag(ui: &mut Ui, label: impl Into<String>, fg: Color32, bg: Color32) {
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(7, 3))
         .fill(bg)
-        .show(ui, |ui| ui.label(RichText::new(label).size(11.5).color(fg)));
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).size(11.0).strong().color(fg))
+        });
 }
 
 pub fn primary(label: impl Into<String>) -> Button<'static> {
@@ -103,9 +105,9 @@ pub fn danger(label: impl Into<String>) -> Button<'static> {
 }
 
 pub fn secondary(label: impl Into<String>) -> RichText {
-    RichText::new(label).color(SECONDARY)
+    RichText::new(label).size(12.0).color(SECONDARY)
 }
 
 pub fn section_label(label: impl AsRef<str>) -> RichText {
-    RichText::new(label.as_ref()).size(12.0).color(SECONDARY)
+    RichText::new(label.as_ref()).size(11.5).color(SECONDARY)
 }

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -55,7 +54,8 @@ import dev.wrenaudio.app.ui.theme.WrenColors
 import dev.wrenaudio.app.ui.theme.WrenTheme
 import kotlin.math.ceil
 
-val GlassBottomClearance = 128.dp
+val GlassNavClearance = 80.dp
+val GlassScrollBottomPadding = 48.dp
 val SectionGap = 28.dp
 const val StateMotionMillis = 220
 
@@ -67,9 +67,13 @@ fun ScreenColumn(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
-        modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
+        modifier
+            .fillMaxSize()
+            .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = GlassBottomClearance),
+            .padding(bottom = GlassNavClearance)
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = GlassScrollBottomPadding),
         verticalArrangement = Arrangement.spacedBy(SectionGap),
     ) {
         if (title != null) {
@@ -250,19 +254,28 @@ fun SegmentedControl(
     options: List<String>, selected: Int, onSelect: (Int) -> Unit, enabled: Boolean = true,
 ) {
     val colors = WrenTheme.colors
-    Row(Modifier.fillMaxWidth().height(44.dp).background(colors.surfaceRaised, CircleShape)
-        .selectableGroup().padding(2.dp)) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).background(colors.surfaceRaised, CircleShape)
+            .selectableGroup().padding(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         options.forEachIndexed { index, option ->
             val current = index == selected
             val appearance = if (current) Modifier.background(colors.surface, CircleShape)
                 .border(1.dp, colors.hairline, CircleShape) else Modifier
             Box(
-                Modifier.weight(1f).height(40.dp).clip(CircleShape).then(appearance)
-                    .selectable(current, enabled = enabled, role = Role.Tab) { onSelect(index) },
+                Modifier.weight(1f).heightIn(min = 44.dp).clip(CircleShape).then(appearance)
+                    .selectable(current, enabled = enabled, role = Role.Tab) { onSelect(index) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(option, style = WrenTheme.type.caption, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = if (current) colors.textPrimary else colors.textSecondary)
+                Text(
+                    option,
+                    style = WrenTheme.type.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (current) colors.textPrimary else colors.textSecondary,
+                )
             }
         }
     }
@@ -288,11 +301,11 @@ fun StatusPill(text: String, tone: IconTone) {
     val ink = tone.ink(colors)
     Row(
         Modifier.background(tone.fill(colors), CircleShape).padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(5.dp).background(ink, CircleShape))
-        Text(text, color = ink, style = WrenTheme.type.caption, maxLines = 1)
+        Text(text, color = ink, style = WrenTheme.type.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

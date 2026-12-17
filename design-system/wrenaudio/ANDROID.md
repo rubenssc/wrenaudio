@@ -19,16 +19,16 @@ The floating Liquid Glass navigation bar (`ui/glass/LiquidGlassNavBar.kt`) is re
 | `background` | `#0C0C0E` | `#F6F6F4` | Page |
 | `surface` | `#161619` | `#FFFFFF` | Cards, sheets |
 | `surfaceRaised` | `#202024` | `#EEEEEB` | Icon wells, segmented track, field fill |
-| `hairline` | `#FFFFFF` @ 8% | `#000000` @ 7% | Card borders, dividers |
+| `hairline` | `#FFFFFF` @ 9% | `#000000` @ 8% | Card borders, dividers |
 | `textPrimary` | `#F4F4F5` | `#111113` | Titles, body, primary button fill |
-| `textSecondary` | `#9A9AA3` | `#6B6B73` | Supporting text |
-| `textTertiary` | `#5E5E66` | `#A0A0A8` | Telemetry, captions, disabled |
+| `textSecondary` | `#A6A6B0` | `#52525B` | Supporting text |
+| `textTertiary` | `#84848F` | `#66666F` | Telemetry, captions, disabled |
 | `onInverse` | `#0C0C0E` | `#FFFFFF` | Text on primary (inverse) buttons |
-| `live` | `#3EE0A1` | `#0E9F6E` | Connected / streaming |
+| `live` | `#3EE0A1` | `#0A7A54` | Connected / streaming |
 | `liveSoft` | `live` @ 14% | `live` @ 12% | Live icon wells, halo |
-| `danger` | `#FF5C5C` | `#D93636` | Muted, forget |
-| `dangerSoft` | `danger` @ 14% | `danger` @ 10% | Muted icon wells |
-| `attention` | `#F5B53F` | `#B7791F` | Setup needed |
+| `danger` | `#FF6666` | `#C42525` | Muted, forget |
+| `dangerSoft` | `danger` @ 15% | `danger` @ 11% | Muted icon wells |
+| `attention` | `#F5B53F` | `#945E0E` | Setup needed |
 | `attentionSoft` | `attention` @ 14% | `attention` @ 12% | Setup icon wells |
 
 Material 3 `ColorScheme` is mapped from these tokens (primary = textPrimary, onPrimary = onInverse, surface/background as above, error = danger) so stock components inherit the monochrome look.
@@ -44,7 +44,7 @@ System sans (`FontFamily.Default`). All numbers use `fontFeatureSettings = "tnum
 | `title` | 17 / 22 | SemiBold | -0.2 sp | Row titles, card titles |
 | `body` | 15 / 21 | Normal | 0 | Descriptions |
 | `caption` | 13 / 18 | Medium | 0 | Section labels, footnotes |
-| `telemetry` | 13 / 18 | Medium, tnum | 0 | Latency / battery line |
+| `telemetry` | 13 / 18 | Medium, tnum | 0 | Connection readings |
 | `button` | 16 / 20 | SemiBold | 0 | Buttons |
 
 ## 4. Shape, Spacing, Motion
@@ -53,7 +53,7 @@ System sans (`FontFamily.Default`). All numbers use `fontFeatureSettings = "tnum
 - Radii: card **24 dp**, icon well **14 dp** (44 dp size), field **16 dp**, buttons/pills fully rounded.
 - Buttons: height 54 dp. *Primary* = `textPrimary` fill + `onInverse` text. *Secondary* = `surfaceRaised` fill + `textPrimary` text. *Text* = no fill.
 - Dividers inside cards are inset to start after the icon well (16 + 44 + 14 = 74 dp).
-- Bottom content padding = `navigationBars` + **128 dp** (clears the glass bar).
+- Reserve the system navigation inset and 80 dp below the scroll viewport. Keep 48 dp of additional space after the last row.
 - Motion: 220 ms `FastOutSlowIn` for state color/size changes; tab switch = 180 ms crossfade. Infinite animations run only while Connecting/Reconnecting/Active.
 
 ## 5. Components (`ui/components/`)
@@ -65,58 +65,53 @@ System sans (`FontFamily.Default`). All numbers use `fontFeatureSettings = "tnum
 - `IconWell(icon, tone)` — tones: Neutral (`surfaceRaised`/`textPrimary`), Live, Danger, Attention (soft fill + solid icon).
 - `PrimaryButton`, `SecondaryButton`, `TextAction`.
 - `QuietSwitch` — M3 `Switch` themed monochrome: checked track `textPrimary`, thumb `onInverse`; unchecked track `surfaceRaised`, thumb `textTertiary`, no border.
-- `SegmentedControl(options, selected)` — `surfaceRaised` pill track, selected segment `surface` with hairline, 44 dp tall.
+- `SegmentedControl(options, selected)` — `surfaceRaised` pill track, selected segment `surface` with hairline, at least 48 dp tall.
 - `LevelMeter(level, color)` — five 3 dp-wide rounded bars, heights 6–18 dp, lit proportionally to level.
 - `StatusPill(text, tone)` — small dot + caption on soft tone fill.
 
 ## 6. Screens
 
 ### 6.1 Home
-Top: wordmark row "WrenAudio" (`title`, `textSecondary`).
+Place the Wren mark and wordmark at the upper left. Show the PC name below the wordmark when available. Give the status badge priority over long device names. Keep the badge at the upper right when it fits and let it move onto its own line when the text needs more room.
 
 **Signal hero** (centered, on background):
-- `SignalOrb` 184 dp: three concentric hairline rings + 88 dp center disc with power glyph. It is a button that toggles standby.
+- Size the three rings and center disc to fit the screen. Before pairing, show a computer icon and open pairing on tap. After pairing, use a power icon to toggle standby.
   - Off: disc `surfaceRaised`, glyph `textSecondary`, rings static `hairline`.
   - Connecting / Reconnecting: disc `surfaceRaised`, rings pulse outward slowly in `textTertiary`.
   - Ready (Standby): disc `liveSoft`, glyph `live`, rings static, faint `live` outer ring.
   - Live (Active): disc `live`, glyph `onInverse`, rings breathe with `max(micLevel, speakerLevel)`.
-- Status word (`status`): Off · Connecting · Reconnecting · Ready · Live. With no paired PC: "Not set up".
-- Subtitle (`body`, `textSecondary`, max 2 lines, centered):
-  - Not set up: "Pair your Windows PC to use this phone as its microphone and speaker."
-  - Off: "Turn on to let your PC use this phone whenever it needs audio."
-  - Connecting: "Looking for {first PC name}…"
-  - Ready: "Connected to {pc}. Audio starts on its own when your PC needs it."
-  - Live: "{pc} is using your {microphone | speaker | microphone and speaker}."
-- Telemetry (Ready/Live only, `telemetry`, `textTertiary`): `12 ms · Speaker` (omit missing parts).
-- Primary action under hero: Not set up → `PrimaryButton("Pair a computer")`; Off → `PrimaryButton("Turn on")`; otherwise `SecondaryButton("Turn off")`.
+- Keep the center to the orb and the action button. The header badge reads “Not paired” before pairing. After pairing, use Off, Connecting, Reconnecting, Ready, Mic live, Speaker live, Two-way audio or Muted.
+- Show **Pair a computer** before pairing, **Turn on** while off and **Turn off** while running.
 
-**Finish setup** card (only if any item missing; above Audio): `SectionLabel("Finish setup")`, rows with Attention well:
+Show **Finish setup** after pairing if permissions or background access are missing. Give audio controls priority while connected.
 - Microphone access — "Needed to send your voice to the PC." → TextAction "Allow"
 - Notifications — "Shows when audio is in use." → "Allow"
 - Background activity — "Keeps WrenAudio ready while the screen is off." → "Allow"
 
-**Audio** card (phase ≠ Stopped): `SectionLabel("Audio")`, two rows:
+Show the audio controls in a card without a separate heading while running. For a connected PC, group **Ping**, **Quality** and **Output** at the top of the card, above the two controls. Place each label over its value in an equal-width column with thin separators. Keep labels paired with values for screen readers and make room for larger text. Use an em dash when one reading is missing. Hide the group and its divider when disconnected or when all readings are missing.
+
 - Microphone — subtitle "Live" (live color) / "Muted" (danger) / "Phone to PC" idle. Trailing `LevelMeter` when live + 44 dp round toggle (Mic/MicOff; Danger tone when muted).
 - Speaker — same with "PC to phone", VolumeUp/VolumeOff.
 
 ### 6.2 Computers (tab `MainTab.Devices`)
-- Title "Computers", trailing round `+` icon button (Pair).
+- Use the title “Computers” and keep pairing accessible from the navigation bar.
 - Empty: centered 88 dp `IconWell` (Computer), title "No computers yet", body "Open WrenAudio on your Windows PC and scan the code it shows.", `PrimaryButton("Pair a computer")`.
 - List: `GroupCard` of `ListRow`s: Computer icon (Live tone when connected), name, subtitle `host:port` (tnum; manualHost overrides lastIp), `StatusPill("Connected", Live)` when active, trailing MoreHoriz → `ModalBottomSheet` with: "Move up" (only if not first; "Tried first when several PCs are available"), "Set address manually", "Forget this computer" (danger). Edit/forget open the existing `DeviceDialog` flows as clean `AlertDialog`s.
 - Footnote: "WrenAudio connects to the first available computer in this list."
 
 ### 6.3 Settings
 - Title "Settings".
-- **Audio quality** — `GroupCard` radio rows (no radio circles; selected shows trailing Check in `textPrimary`): Fast "Lowest delay. Best on strong, stable Wi-Fi." · Balanced "Recommended. Clear sound that copes with weaker Wi-Fi." · Lossless "Uncompressed. Uses the most bandwidth." Disabled when no configured codec, footnote "Connect to your PC to change quality. The setting is shared by both devices."
+- **Audio quality** uses selectable rows with a check on the selected mode. Explain that Fast favors low delay, Balanced is recommended for everyday use and Lossless uses more bandwidth and adds delay. When unavailable, explain that changing the shared setting requires a connection.
 - **Microphone** — Boost row with value `+3.0 dB` (tnum) and slider (monochrome); Noise reduction switch — "Reduces background noise and echo."
-- **General** — Match PC volume (syncVolume) — "Phone volume follows your PC."; Start automatically (autoStartOnBoot) — "Turn on after the phone restarts."; Background activity — trailing "Allowed" (Live pill) or TextAction "Allow".
+- **General** groups Match PC volume, Resume after restart and Background activity. Explain that the user taps a notification to resume standby after restarting.
 - **About** — WrenAudio · version (tnum); "Open source · MIT or Apache-2.0".
 
 ### 6.4 Pair a computer (full screen, replaces tabs)
-- Top row: round close (X) button. Title "Pair a computer"; body "On your PC, open WrenAudio and choose Pair phone."
+- Provide a round close button and the title “Pair a computer”. Tell the user to choose **Pair phone** on Windows.
 - `SegmentedControl`: "Scan code" | "Enter code".
 - Scan: square viewfinder (1:1, 28 dp radius) with camera preview and four white corner brackets; caption "Point your camera at the QR code." No permission → `IconWell` camera + "Camera access is needed to scan." + `PrimaryButton("Allow camera")`. While pairing: scrim over viewfinder with spinner + "Pairing…". Error: danger caption + `SecondaryButton("Try again")`.
-- Enter code: fields "PC address" (e.g. 192.168.1.20) and "Port" in one row (address weight 1, port 112 dp); "PIN" as six 48×56 dp digit boxes driven by one hidden `BasicTextField` (number keyboard). `PrimaryButton("Pair")` shows spinner + "Pairing…" while connecting. Error in danger caption.
+- **Enter code** shows the PC address and port side by side when space allows. Stack them on narrow screens and at larger font sizes. Use one accessible number field with six visible PIN boxes. Keep the Pair action and any port error above the keyboard.
+- During verification, show all three code groups. Explain which device needs confirmation and how to cancel if the codes differ.
 
 ## 7. Navigation Bar (retained)
 `LiquidGlassNavBar` unchanged. Tabs: Home (`Rounded.Home`), Computers (`Rounded.Computer`), Settings (`Rounded.Settings`). Action orb: not active → Add (pair); active → Mic / MicOff (privacy mute, danger accent when muted). `pageBackground` = `background` token.

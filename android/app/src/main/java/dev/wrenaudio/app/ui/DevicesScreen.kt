@@ -58,9 +58,13 @@ fun DevicesScreen(
 ) {
     val colors = WrenTheme.colors
     var menuPcId by rememberSaveable { mutableStateOf<String?>(null) }
-    ScreenColumn("Computers", modifier, trailing = {
-        RoundIconAction(Icons.Rounded.Add, "Pair a computer", onPair)
-    }) {
+    ScreenColumn(
+        "Computers",
+        modifier,
+        trailing = if (pcs.isNotEmpty()) {
+            { RoundIconAction(Icons.Rounded.Add, "Pair a computer", onPair) }
+        } else null,
+    ) {
         if (pcs.isEmpty()) {
             Column(
                 Modifier.fillMaxWidth().padding(top = 28.dp),
@@ -92,6 +96,7 @@ fun DevicesScreen(
                                 RoundIconAction(WrenIcons.MoreHoriz, "Options for ${pc.name}",
                                     onClick = { menuPcId = pc.id })
                             },
+                            onClick = { menuPcId = pc.id },
                         )
                     }
                 }
@@ -135,8 +140,8 @@ fun DevicesScreen(
     when (dialog) {
         is DeviceDialog.Edit -> {
             var host by rememberSaveable(dialog.id, dialog.host) { mutableStateOf(dialog.host) }
-            val clean = host.trim().removeSurrounding("[", "]")
-            val valid = clean.length <= 253 && clean.none { it.isWhitespace() || it in "/?#@" }
+            val validated = validateManualHost(host, allowBlank = true)
+            val valid = validated != null
             AlertDialog(
                 onDismissRequest = { onDialog(null) },
                 shape = RoundedCornerShape(24.dp),
@@ -145,9 +150,26 @@ fun DevicesScreen(
                 title = { Text("Set address manually", style = WrenTheme.type.title) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        QuietField(host, { host = it.take(253) }, "PC address", KeyboardOptions(keyboardType = KeyboardType.Uri))
-                        Text("Leave blank to use the discovered address.", style = WrenTheme.type.caption,
-                            color = colors.textSecondary)
+                        QuietField(
+                            host,
+                            { host = it.take(253) },
+                            "PC address",
+                            KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            placeholder = "192.168.1.20",
+                        )
+                        if (!valid) {
+                            Text(
+                                "Enter a valid IP address or hostname.",
+                                style = WrenTheme.type.caption,
+                                color = colors.danger,
+                            )
+                        } else {
+                            Text(
+                                "Leave blank to use the discovered address.",
+                                style = WrenTheme.type.caption,
+                                color = colors.textSecondary,
+                            )
+                        }
                     }
                 },
                 confirmButton = { TextAction("Save", { onSaveHost(dialog.id, host.trim()) }, enabled = valid) },

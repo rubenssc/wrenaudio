@@ -4,9 +4,9 @@ use std::{
 };
 
 use egui::{
-    vec2, Align, Button, Color32, ColorImage, ComboBox, Context, CornerRadius, Frame, Grid, Id,
-    Label, Layout, Margin, Modal, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
-    TextureOptions, TopBottomPanel, Ui, ViewportCommand,
+    pos2, vec2, Align, Button, Color32, ColorImage, ComboBox, Context, CornerRadius, Frame, Grid,
+    Id, Key, Label, Layout, Margin, Modal, Rect, Response, RichText, Sense, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, TopBottomPanel, Ui, ViewportCommand,
 };
 use qrcode::{Color, QrCode};
 use tokio::sync::{mpsc, watch};
@@ -42,6 +42,36 @@ impl ConsolePage {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingRemovePhone {
+    id: String,
+    name: String,
+}
+
+impl PendingRemovePhone {
+    fn sync(pending: &mut Option<Self>, state: &RuntimeSnapshot) {
+        if state.pairing.is_some() {
+            *pending = None;
+            return;
+        }
+        let Some(target) = pending.as_mut() else {
+            return;
+        };
+        if let Some(phone) = state
+            .config
+            .paired_phones
+            .iter()
+            .find(|phone| phone.id == target.id)
+        {
+            if target.name != phone.name {
+                target.name.clone_from(&phone.name);
+            }
+        } else {
+            *pending = None;
+        }
+    }
+}
+
 pub struct WrenUiApp {
     snapshots: Option<watch::Receiver<RuntimeSnapshot>>,
     commands: Option<mpsc::Sender<AppCommand>>,
@@ -56,6 +86,7 @@ pub struct WrenUiApp {
     last_frame: Instant,
     page: ConsolePage,
     pairing_art: Option<PairingArt>,
+    pending_remove: Option<PendingRemovePhone>,
 }
 
 impl WrenUiApp {
@@ -102,6 +133,7 @@ impl WrenUiApp {
             last_frame: Instant::now(),
             page: ConsolePage::default(),
             pairing_art: None,
+            pending_remove: None,
         }
     }
 
@@ -155,6 +187,7 @@ impl WrenUiApp {
                 }
                 TrayAction::Pair => {
                     self.open(ctx);
+                    self.pending_remove = None;
                     if snapshot.pairing.is_none() {
                         self.send(AppCommand::StartPairing);
                     }
@@ -179,50 +212,29 @@ impl WrenUiApp {
             .or(state.routing_note.as_deref())
     }
 
-    fn navigation(&mut self, ctx: &Context, pairing_open: bool) {
+    fn navigation(&mut self, ctx: &Context, modal_open: bool) {
         let pair = TopBottomPanel::top("console_navigation")
+            .exact_height(48.0)
             .frame(
                 Frame::new()
                     .fill(theme::SURFACE)
-                    .inner_margin(Margin::symmetric(14, 6)),
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .inner_margin(Margin::symmetric(14, 7)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    // Keep the button's selected semantics and draw its indicator here.
-                    ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
-                    ui.visuals_mut().selection.stroke = Stroke::NONE;
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     for page in ConsolePage::ALL {
                         let selected = page == self.page;
-                        let tab = Button::new(page.label())
-                            .frame(false)
-                            .selected(selected)
-                            .min_size(vec2(72.0, 32.0));
-                        let response = ui.add_enabled(!pairing_open, tab);
+                        let response = nav_tab(ui, page, selected, !modal_open);
                         if response.clicked() {
                             self.page = page;
-                        }
-                        let focused = response.has_focus();
-                        if selected || focused || response.hovered() {
-                            let color = if selected {
-                                theme::ACCENT
-                            } else if focused {
-                                theme::PRIMARY
-                            } else {
-                                theme::BORDER_STRONG
-                            };
-                            let height = if focused { 3.0 } else { 2.0 };
-                            let line = Rect::from_center_size(
-                                response.rect.center_bottom() - vec2(0.0, height / 2.0),
-                                vec2(response.rect.width() - 24.0, height),
-                            );
-                            ui.painter().rect_filled(line, CornerRadius::same(1), color);
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_enabled(
-                            self.commands.is_some() && !pairing_open,
-                            theme::primary("Pair phone"),
+                            self.commands.is_some() && !modal_open,
+                            theme::primary("Pair phone").min_size(vec2(92.0, 30.0)),
                         )
                         .clicked()
                     })
@@ -232,20 +244,58 @@ impl WrenUiApp {
             })
             .inner;
         if pair {
+            self.pending_remove = None;
             self.send(AppCommand::StartPairing);
         }
     }
 
     fn overview(&mut self, ui: &mut Ui, state: &RuntimeSnapshot, presence: Presence) {
-        let controls = self.commands.is_some() && state.pairing.is_none();
+        let controls =
+            self.commands.is_some() && state.pairing.is_none() && self.pending_remove.is_none();
+        let mut open_settings = false;
+        let mut open_routing = false;
+
         theme::card(ui, |ui| {
             ui.horizontal(|ui| {
                 phone_mark(ui, presence);
                 ui.vertical(|ui| {
-                    if let ConnectionStatus::Connected { phone_name, .. } = &state.connection {
-                        ui.label(RichText::new(phone_name).size(16.0).strong());
-                        ui.label(theme::secondary(presence.description()));
+                    let (title, instruction) = connection_summary(state, presence);
+                    let quality = format!("Quality: {}", codec_label(state.config.codec_preset));
+                    let quality_clicked = ui
+                        .horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let clicked = clickable_metric_tag(ui, quality, controls)
+                                    .on_hover_text("Open Settings to change audio quality")
+                                    .clicked();
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        Label::new(RichText::new(title).size(16.0).strong())
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(title);
+                                });
+                                clicked
+                            })
+                            .inner
+                        })
+                        .inner;
+                    if quality_clicked {
+                        open_settings = true;
+                    }
+                    ui.label(theme::secondary(instruction));
+                    if matches!(state.connection, ConnectionStatus::Connected { .. })
+                        && (state.rtt_ms.is_some()
+                            || state.phone_battery_pct.is_some()
+                            || state.phone_route.is_some())
+                    {
+                        ui.add_space(2.0);
                         ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                            if let Some(rtt) = state.rtt_ms {
+                                metric_tag(ui, format!("Ping {rtt:.0} ms")).on_hover_text(
+                                    "Network round-trip ping. Actual audio delay also includes buffering and codec framing.",
+                                );
+                            }
                             if let Some(pct) = state.phone_battery_pct {
                                 let charging = if state.phone_charging {
                                     " · Charging"
@@ -257,20 +307,7 @@ impl WrenUiApp {
                             if let Some(route) = &state.phone_route {
                                 metric_tag(ui, route);
                             }
-                            if let Some(rtt) = state.rtt_ms {
-                                metric_tag(ui, format!("{rtt:.0} ms"));
-                            }
                         });
-                    } else if state.config.paired_phones.is_empty() {
-                        ui.label(RichText::new("Connect your phone").size(16.0).strong());
-                        ui.label(theme::secondary(
-                            "Choose Pair phone to link your phone by QR code.",
-                        ));
-                    } else {
-                        ui.label(RichText::new("Waiting for phone").size(16.0).strong());
-                        ui.label(theme::secondary(
-                            "Open WrenAudio on your phone to connect automatically.",
-                        ));
                     }
                 });
             });
@@ -280,21 +317,20 @@ impl WrenUiApp {
             state.resolved_audio_endpoints(&state.config);
         let mic_disabled = disabled(&state.config.mic_render_endpoint_id);
         let speaker_disabled = state.speaker_disabled(&state.config);
-        ui.label(RichText::new("Audio controls").size(15.0).strong());
+        ui.label(RichText::new("Audio controls").size(14.5).strong());
         ui.columns(2, |cols| {
             let mic = theme::card(&mut cols[0], |ui| {
-                let muted = matches!(state.config.mic_override, OverrideMode::Muted)
+                let mic_muted = matches!(state.config.mic_override, OverrideMode::Muted)
                     || state.phone_privacy_muted;
-                let status = if mic_disabled || mic_render.is_none() {
-                    ("Setup", theme::AMBER, theme::AMBER_BG)
-                } else if muted {
-                    ("Muted", theme::RED, theme::RED_BG)
-                } else if state.mic_active {
-                    ("Live", theme::AMBER, theme::AMBER_BG)
-                } else {
-                    ("Standby", theme::SECONDARY, theme::SUBTLE)
-                };
-                stream_header(ui, "Microphone", status);
+                let status = stream_status(
+                    state,
+                    mic_disabled,
+                    mic_render.is_none(),
+                    mic_muted,
+                    state.mic_active,
+                    true,
+                );
+                stream_header(ui, StreamKind::Mic, "Microphone", "Phone to PC", status);
                 let capture = mic_monitor.or(mic_render);
                 endpoint_caption(
                     ui,
@@ -303,38 +339,73 @@ impl WrenUiApp {
                     if mic_disabled {
                         "Disabled"
                     } else {
-                        "No input selected"
+                        "No virtual input selected"
                     },
                 );
-                level_bar(ui, self.peaks[0], theme::AMBER);
+                segmented_level_meter(
+                    ui,
+                    if !mic_disabled && !mic_muted && state.mic_active {
+                        self.peaks[0]
+                    } else {
+                        0.0
+                    },
+                    theme::AMBER,
+                );
                 let mode =
                     override_control(ui, &state.config.mic_override, controls && !mic_disabled);
-                let (text, color) = if capture.is_some_and(|endpoint| endpoint.is_default) {
-                    ("Windows Default Mic", theme::GREEN)
+                let (text, color, tip) = if state.phone_privacy_muted && !mic_disabled {
+                    (
+                        "Muted on phone",
+                        theme::RED,
+                        "Microphone is muted on your phone. Unmute it on the phone to resume.",
+                    )
+                } else if mic_disabled {
+                    (
+                        "Disabled in Routing",
+                        theme::SECONDARY,
+                        "Open Routing to enable the virtual microphone.",
+                    )
+                } else if capture.is_some_and(|endpoint| endpoint.is_default) {
+                    (
+                        "Windows default mic",
+                        theme::GREEN,
+                        "Windows apps using the default microphone receive your phone audio.",
+                    )
                 } else if has_virtual_cable(state) {
-                    ("Select CABLE Output in apps", theme::SECONDARY)
+                    (
+                        "Select CABLE Output in apps",
+                        theme::SECONDARY,
+                        "Choose CABLE Output as the microphone in your call or recording app.",
+                    )
                 } else {
-                    ("Install VB-Cable", theme::AMBER)
+                    (
+                        "Install VB-Cable in Routing",
+                        theme::AMBER,
+                        "Install VB-Cable so Windows apps can use your phone as a microphone.",
+                    )
                 };
-                ui.add_sized(
-                    [ui.available_width(), 28.0],
-                    Label::new(RichText::new(text).size(10.5).color(color)).truncate(),
-                )
-                .on_hover_text(text);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 28.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(Label::new(RichText::new(text).size(11.0).color(color)).truncate())
+                            .on_hover_text(tip);
+                    },
+                );
                 mode
             })
             .inner;
             let (speaker, test) = theme::card(&mut cols[1], |ui| {
-                let status = if speaker_disabled {
-                    ("Disabled", theme::SECONDARY, theme::SUBTLE)
-                } else if matches!(state.config.speaker_override, OverrideMode::Muted) {
-                    ("Muted", theme::RED, theme::RED_BG)
-                } else if state.speaker_active {
-                    ("Live", theme::GREEN, theme::GREEN_BG)
-                } else {
-                    ("Standby", theme::SECONDARY, theme::SUBTLE)
-                };
-                stream_header(ui, "Speaker", status);
+                let speaker_muted = matches!(state.config.speaker_override, OverrideMode::Muted);
+                let status = stream_status(
+                    state,
+                    speaker_disabled,
+                    speaker_loopback.is_none() && speaker_source.is_none(),
+                    speaker_muted,
+                    state.speaker_active,
+                    false,
+                );
+                stream_header(ui, StreamKind::Speaker, "Speaker", "PC to phone", status);
                 endpoint_caption(
                     ui,
                     speaker_loopback.or(speaker_source),
@@ -346,26 +417,48 @@ impl WrenUiApp {
                         "No output selected"
                     },
                 );
-                level_bar(ui, self.peaks[1], theme::GREEN);
+                segmented_level_meter(
+                    ui,
+                    if !speaker_disabled && !speaker_muted && state.speaker_active {
+                        self.peaks[1]
+                    } else {
+                        0.0
+                    },
+                    theme::GREEN,
+                );
                 let mode = override_control(
                     ui,
                     &state.config.speaker_override,
                     controls && !speaker_disabled,
                 );
+                let can_test = controls
+                    && !speaker_disabled
+                    && !speaker_muted
+                    && !state.testing_speaker
+                    && matches!(state.connection, ConnectionStatus::Connected { .. });
+                let disabled_tip = if speaker_muted {
+                    "Unmute Speaker to play a test sound."
+                } else if speaker_disabled {
+                    "Enable Speaker in Routing to play a test sound."
+                } else if state.testing_speaker {
+                    "Playing test sound…"
+                } else {
+                    "Connect your phone to play a test sound."
+                };
                 let test = ui
-                    .add_enabled(
-                        controls
-                            && !speaker_disabled
-                            && !state.testing_speaker
-                            && matches!(state.connection, ConnectionStatus::Connected { .. }),
-                        theme::secondary_button(if state.testing_speaker {
-                            "Playing tone…"
-                        } else {
-                            "Test sound"
-                        })
-                        .min_size(vec2(ui.available_width(), 28.0)),
-                    )
-                    .clicked();
+                    .add_enabled_ui(can_test, |ui| {
+                        ui.add_sized(
+                            vec2(ui.available_width(), 28.0),
+                            theme::secondary_button(if state.testing_speaker {
+                                "Playing tone…"
+                            } else {
+                                "Test sound"
+                            }),
+                        )
+                        .on_disabled_hover_text(disabled_tip)
+                        .clicked()
+                    })
+                    .inner;
                 (mode, test)
             })
             .inner;
@@ -380,21 +473,29 @@ impl WrenUiApp {
             }
         });
 
-        let auto = theme::card(ui, |ui| {
+        let has_routing_warning = state.routing_note.is_some();
+        let (auto, go_routing) = theme::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Automatic routing").strong());
+                ui.label(RichText::new("Audio routing").strong());
                 sample_rate_tag(
                     ui,
                     [mic_render, mic_monitor, speaker_source, speaker_loopback],
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.warning(state).is_some() {
-                        theme::tag(ui, "Check routing", theme::AMBER, theme::AMBER_BG);
+                    let route_btn = if has_routing_warning {
+                        ui.add_enabled(controls, theme::primary("Fix routing"))
+                            .clicked()
+                    } else {
+                        ui.add_enabled(controls, theme::secondary_button("Routing"))
+                            .clicked()
+                    };
+                    let auto_btn = if has_routing_warning {
                         false
                     } else {
-                        ui.add_enabled(controls, theme::secondary_button("Auto-Configure"))
+                        ui.add_enabled(controls, theme::secondary_button("Auto-configure"))
                             .clicked()
-                    }
+                    };
+                    (auto_btn, route_btn)
                 })
                 .inner
             })
@@ -404,8 +505,16 @@ impl WrenUiApp {
         if auto {
             self.send(AppCommand::AutoConfigure);
         }
+        if go_routing {
+            open_routing = true;
+        }
         if let Some(note) = self.warning(state) {
             notice(ui, note);
+        }
+        if open_settings {
+            self.page = ConsolePage::Settings;
+        } else if open_routing {
+            self.page = ConsolePage::Routing;
         }
     }
 
@@ -438,7 +547,7 @@ impl WrenUiApp {
             let mic_badge = if disabled(&config.mic_render_endpoint_id) {
                 "Disabled"
             } else if mic.is_some_and(|endpoint| endpoint.is_default) {
-                "Windows Default"
+                "Windows default"
             } else {
                 "Virtual microphone"
             };
@@ -451,18 +560,18 @@ impl WrenUiApp {
             } else {
                 "Selected output"
             };
-            route_row(ui, "Mic to PC", mic, mic_badge);
+            route_row(ui, "Phone to PC (microphone)", mic, mic_badge);
             route_row(
                 ui,
-                "PC Audio to Phone",
+                "PC to phone (speaker)",
                 speaker_loopback.or(speaker_source),
                 speaker_badge,
             );
             ui.horizontal_wrapped(|ui| {
                 let auto = if automatic {
-                    theme::secondary_button("Auto-Configure")
+                    theme::secondary_button("Auto-configure")
                 } else {
-                    theme::primary("Auto-Configure")
+                    theme::primary("Auto-configure")
                 };
                 if ui.add_enabled(controls, auto).clicked() {
                     self.send(AppCommand::AutoConfigure);
@@ -500,7 +609,7 @@ impl WrenUiApp {
         });
 
         let changed = theme::card(ui, |ui| {
-            egui::CollapsingHeader::new(RichText::new("Manual Device Override").strong())
+            egui::CollapsingHeader::new(RichText::new("Manual device override").strong())
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.add_enabled_ui(controls, |ui| {
@@ -515,7 +624,7 @@ impl WrenUiApp {
                             .show(ui, |ui| {
                                 let mut changed = endpoint_picker(
                                     ui,
-                                    "Virtual Mic Input",
+                                    "Virtual mic input",
                                     &mut config.mic_render_endpoint_id,
                                     &state.endpoints,
                                     Some(EndpointFlow::Render),
@@ -523,7 +632,7 @@ impl WrenUiApp {
                                 );
                                 changed |= endpoint_picker(
                                     ui,
-                                    "Mic Activity Monitor",
+                                    "Mic activity monitor",
                                     &mut config.mic_capture_endpoint_id,
                                     &state.endpoints,
                                     Some(EndpointFlow::Capture),
@@ -531,7 +640,7 @@ impl WrenUiApp {
                                 );
                                 changed |= endpoint_picker(
                                     ui,
-                                    "PC Audio Source",
+                                    "PC audio source",
                                     &mut config.speaker_render_endpoint_id,
                                     &state.endpoints,
                                     Some(EndpointFlow::Render),
@@ -539,7 +648,7 @@ impl WrenUiApp {
                                 );
                                 changed |= endpoint_picker(
                                     ui,
-                                    "Loopback Capture",
+                                    "Loopback capture",
                                     &mut config.speaker_capture_endpoint_id,
                                     &state.endpoints,
                                     None,
@@ -561,28 +670,70 @@ impl WrenUiApp {
     }
 
     fn settings(&mut self, ui: &mut Ui, state: &RuntimeSnapshot) {
-        let controls = self.commands.is_some() && state.pairing.is_none();
+        let controls =
+            self.commands.is_some() && state.pairing.is_none() && self.pending_remove.is_none();
         let mut config = state.config.clone();
-        let audio_changed = theme::card(ui, |ui| {
+        let quality_changed = theme::card(ui, |ui| {
             card_title(ui, "Audio quality");
+            ui.label(theme::secondary(
+                "Shared with your connected phone. Applies on the next audio stream.",
+            ));
             ui.add_enabled_ui(controls, |ui| {
                 let mut changed = false;
                 for (preset, label, description) in [
-                    (CodecPreset::Opus5ms, "Fast", "Lower delay for calls and games. Works best on stable Wi-Fi."),
-                    (CodecPreset::Opus10ms, "Balanced (recommended)", "Clear audio with lower Wi-Fi use and recovery from brief packet loss."),
-                    (CodecPreset::RawPcm5ms, "Lossless", "Uncompressed audio. Uses the most bandwidth and works best on strong Wi-Fi."),
+                    (
+                        CodecPreset::Opus5ms,
+                        "Fast",
+                        "Favors low delay for calls and games. Best on strong, stable Wi-Fi.",
+                    ),
+                    (
+                        CodecPreset::Opus10ms,
+                        "Balanced (recommended)",
+                        "Clear audio with lower Wi-Fi use and recovery from brief packet loss.",
+                    ),
+                    (
+                        CodecPreset::RawPcm5ms,
+                        "Lossless",
+                        "Uncompressed audio. Uses more bandwidth and adds delay. Best on strong Wi-Fi.",
+                    ),
                 ] {
-                    changed |= ui.radio_value(&mut config.codec_preset, preset, label).changed();
-                    ui.indent(label, |ui| { ui.label(theme::secondary(description)); });
+                    changed |= ui
+                        .radio_value(&mut config.codec_preset, preset, label)
+                        .changed();
+                    ui.indent(label, |ui| {
+                        ui.label(theme::secondary(description));
+                    });
                 }
-                ui.separator();
-                card_title(ui, "Microphone");
-                changed |= settings_slider(ui, &mut config.mic_gain_db, -12.0..=24.0, "Mic Boost", " dB");
-                changed |= settings_slider(ui, &mut config.noise_gate_db, -80.0..=-20.0, "Noise Gate", " dB");
-                changed |= ui.checkbox(&mut config.noise_suppression, "Noise Suppression").changed();
                 changed
-            }).inner
-        }).inner;
+            })
+            .inner
+        })
+        .inner;
+        let mic_changed = theme::card(ui, |ui| {
+            card_title(ui, "Microphone");
+            ui.add_enabled_ui(controls, |ui| {
+                let mut changed = settings_slider(
+                    ui,
+                    &mut config.mic_gain_db,
+                    -12.0..=24.0,
+                    "Mic boost",
+                    " dB",
+                );
+                changed |= settings_slider(
+                    ui,
+                    &mut config.noise_gate_db,
+                    -80.0..=-20.0,
+                    "Noise gate",
+                    " dB",
+                );
+                changed |= ui
+                    .checkbox(&mut config.noise_suppression, "Noise suppression")
+                    .changed();
+                changed
+            })
+            .inner
+        })
+        .inner;
         let (power_changed, startup) = theme::card(ui, |ui| {
             card_title(ui, "Startup and power");
             let changed = ui
@@ -591,18 +742,18 @@ impl WrenUiApp {
                         ui,
                         &mut config.mic_idle_timeout_ms,
                         0..=10_000,
-                        "Mic Auto-Sleep",
+                        "Mic auto-sleep",
                         " ms",
                     );
                     let speaker = settings_slider(
                         ui,
                         &mut config.speaker_idle_timeout_ms,
                         0..=15_000,
-                        "Speaker Auto-Sleep",
+                        "Speaker auto-sleep",
                         " ms",
                     );
                     let sync = ui
-                        .checkbox(&mut config.sync_speaker_volume, "Sync PC Volume to Phone")
+                        .checkbox(&mut config.sync_speaker_volume, "Sync PC volume to phone")
                         .changed();
                     mic || speaker || sync
                 })
@@ -612,7 +763,7 @@ impl WrenUiApp {
             (changed, startup.then_some(autostart))
         })
         .inner;
-        if audio_changed || power_changed {
+        if quality_changed || mic_changed || power_changed {
             self.send(AppCommand::ApplyConfig(Box::new(config)));
         }
         if let Some(enabled) = startup {
@@ -620,16 +771,16 @@ impl WrenUiApp {
         }
 
         telemetry(ui, state);
-        let action = theme::card(ui, |ui| {
+        let (start_pair, remove_target) = theme::card(ui, |ui| {
             card_title(ui, "Paired phones");
             if state.config.paired_phones.is_empty() {
-                ui.label(theme::secondary("No phones paired yet"));
-                return ui
+                ui.label(theme::secondary("No phones paired yet."));
+                let pair = ui
                     .add_enabled(controls, theme::secondary_button("Pair phone"))
-                    .clicked()
-                    .then_some(AppCommand::StartPairing);
+                    .clicked();
+                return (pair, None);
             }
-            let mut action = None;
+            let mut remove = None;
             for phone in &state.config.paired_phones {
                 ui.push_id(&phone.id, |ui| {
                     ui.horizontal(|ui| {
@@ -648,20 +799,80 @@ impl WrenUiApp {
                             .on_hover_text(phone.id.as_str());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.add_enabled(controls, theme::danger("Remove")).clicked() {
-                                action = Some(AppCommand::Revoke(phone.id.clone()));
+                                remove = Some(PendingRemovePhone {
+                                    id: phone.id.clone(),
+                                    name: phone.name.clone(),
+                                });
                             }
                         });
                     });
                 });
             }
-            action
+            (false, remove)
         })
         .inner;
-        if let Some(action) = action {
-            self.send(action);
+        if start_pair {
+            self.pending_remove = None;
+            self.send(AppCommand::StartPairing);
+        } else if let Some(target) = remove_target {
+            self.pending_remove = Some(target);
         }
         if let Some(note) = self.warning(state) {
             notice(ui, note);
+        }
+    }
+
+    fn remove_phone_modal(&mut self, ctx: &Context) {
+        let Some(target) = self.pending_remove.clone() else {
+            return;
+        };
+        let controls = self.commands.is_some();
+        let escape_pressed = ctx.input(|input| input.key_pressed(Key::Escape));
+        let modal = Modal::new(Id::new("wren_remove_phone_modal"))
+            .backdrop_color(Color32::from_black_alpha(170))
+            .frame(
+                Frame::new()
+                    .fill(theme::SURFACE_ELEVATED)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(300.0);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Remove phone").size(18.0).strong());
+                    ui.add_space(4.0);
+                    ui.label(theme::secondary(format!(
+                        "Remove {}? You will need to pair it again before it can reconnect.",
+                        target.name
+                    )));
+                    ui.add_space(6.0);
+                    let short_id: String = target.id.chars().take(16).collect();
+                    metric_tag(ui, format!("ID {short_id}")).on_hover_text(target.id.as_str());
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 8.0) / 2.0;
+                        let cancel = ui
+                            .add(theme::secondary_button("Cancel").min_size(vec2(width, 32.0)))
+                            .clicked();
+                        let confirm = ui
+                            .add_enabled(
+                                controls,
+                                theme::danger("Remove").min_size(vec2(width, 32.0)),
+                            )
+                            .clicked();
+                        (confirm, cancel)
+                    })
+                    .inner
+                })
+                .inner
+            });
+        let (confirm, cancel) = modal.inner;
+        if confirm {
+            self.pending_remove = None;
+            self.send(AppCommand::Revoke(target.id));
+        } else if cancel || escape_pressed || modal.should_close() {
+            self.pending_remove = None;
         }
     }
 
@@ -834,12 +1045,14 @@ impl eframe::App for WrenUiApp {
         if state.pairing.is_none() {
             self.pairing_art = None;
         }
+        PendingRemovePhone::sync(&mut self.pending_remove, &state);
         if self.quitting || hidden {
             return;
         }
 
         let presence = Presence::from_snapshot(&state);
-        self.navigation(ctx, state.pairing.is_some());
+        let modal_open = state.pairing.is_some() || self.pending_remove.is_some();
+        self.navigation(ctx, modal_open);
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::CANVAS))
             .show(ctx, |ui| {
@@ -859,14 +1072,17 @@ impl eframe::App for WrenUiApp {
             });
         if let Some(pairing) = &state.pairing {
             self.pairing_modal(ctx, pairing);
+        } else if self.pending_remove.is_some() {
+            self.remove_phone_modal(ctx);
         }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Presence {
     Offline,
-    Standby,
+    Waiting,
+    Ready,
     Mic,
     Speaker,
     Duplex,
@@ -877,21 +1093,24 @@ impl Presence {
     fn from_snapshot(state: &RuntimeSnapshot) -> Self {
         match state.connection {
             ConnectionStatus::Offline => Self::Offline,
-            ConnectionStatus::Listening => Self::Standby,
+            ConnectionStatus::Listening => Self::Waiting,
             ConnectionStatus::Connected { .. } => {
-                let mic_muted = state.phone_privacy_muted
-                    || matches!(state.config.mic_override, OverrideMode::Muted);
-                let speaker_muted = state.phone_privacy_muted
-                    || matches!(state.config.speaker_override, OverrideMode::Muted);
+                let mic_disabled = disabled(&state.config.mic_render_endpoint_id);
+                let speaker_disabled = state.speaker_disabled(&state.config);
+                let mic_muted = !mic_disabled
+                    && (state.phone_privacy_muted
+                        || matches!(state.config.mic_override, OverrideMode::Muted));
+                let speaker_muted = !speaker_disabled
+                    && matches!(state.config.speaker_override, OverrideMode::Muted);
                 match (
-                    state.mic_active && !mic_muted,
-                    state.speaker_active && !speaker_muted,
+                    !mic_disabled && state.mic_active && !mic_muted,
+                    !speaker_disabled && state.speaker_active && !speaker_muted,
                 ) {
                     (true, true) => Self::Duplex,
                     (true, false) => Self::Mic,
                     (false, true) => Self::Speaker,
                     (false, false) if mic_muted || speaker_muted => Self::Muted,
-                    (false, false) => Self::Standby,
+                    (false, false) => Self::Ready,
                 }
             }
         }
@@ -900,7 +1119,8 @@ impl Presence {
     fn label(self) -> &'static str {
         match self {
             Self::Offline => "Offline",
-            Self::Standby => "Standby",
+            Self::Waiting => "Waiting",
+            Self::Ready => "Ready",
             Self::Mic => "Microphone live",
             Self::Speaker => "Speaker live",
             Self::Duplex => "Two-way audio",
@@ -908,21 +1128,46 @@ impl Presence {
         }
     }
 
-    fn description(self) -> &'static str {
+    fn description(self, state: &RuntimeSnapshot) -> &'static str {
         match self {
-            Self::Offline => "Audio service offline",
-            Self::Standby => "Ready · Sleeping until PC needs audio",
-            Self::Mic => "Streaming phone mic to PC",
-            Self::Speaker => "Playing PC audio on phone",
-            Self::Duplex => "Two-way audio with echo reduction",
-            Self::Muted => "Audio is muted",
+            Self::Offline => "Audio service is offline. Restart WrenAudio to reconnect.",
+            Self::Waiting => {
+                if state.config.paired_phones.is_empty() {
+                    "Choose Pair phone to link your Android phone."
+                } else {
+                    "Open WrenAudio on your phone to connect automatically."
+                }
+            }
+            Self::Ready => "Connected. Audio starts automatically when Windows needs it.",
+            Self::Mic => "Streaming phone microphone to Windows.",
+            Self::Speaker => "Playing Windows audio on your phone.",
+            Self::Duplex => {
+                "Streaming phone microphone to Windows and playing Windows audio on your phone."
+            }
+            Self::Muted => {
+                let mic_muted = !disabled(&state.config.mic_render_endpoint_id)
+                    && (state.phone_privacy_muted
+                        || matches!(state.config.mic_override, OverrideMode::Muted));
+                let speaker_muted = !state.speaker_disabled(&state.config)
+                    && matches!(state.config.speaker_override, OverrideMode::Muted);
+                match (mic_muted, speaker_muted) {
+                    (true, true) => "Microphone and speaker are muted.",
+                    (true, false) if state.phone_privacy_muted => {
+                        "Microphone is muted on your phone."
+                    }
+                    (true, false) => "Microphone is muted.",
+                    (false, true) => "Speaker is muted.",
+                    (false, false) => "Audio is muted.",
+                }
+            }
         }
     }
 
     fn colors(self) -> (Color32, Color32) {
         match self {
-            Self::Offline => (theme::SECONDARY, theme::SUBTLE),
-            Self::Standby => (theme::SECONDARY, theme::SUBTLE),
+            Self::Offline => (theme::RED, theme::RED_BG),
+            Self::Waiting => (theme::SECONDARY, theme::SUBTLE),
+            Self::Ready => (theme::ACCENT, theme::ACCENT_BG),
             Self::Mic => (theme::AMBER, theme::AMBER_BG),
             Self::Speaker => (theme::GREEN, theme::GREEN_BG),
             Self::Duplex => (theme::ACCENT, theme::ACCENT_BG),
@@ -931,9 +1176,214 @@ impl Presence {
     }
 }
 
+fn connection_summary(state: &RuntimeSnapshot, presence: Presence) -> (&str, &'static str) {
+    let title = match &state.connection {
+        ConnectionStatus::Connected { phone_name, .. } => phone_name.as_str(),
+        ConnectionStatus::Listening if state.config.paired_phones.is_empty() => "No phone paired",
+        ConnectionStatus::Listening => "Waiting for phone",
+        ConnectionStatus::Offline => "Audio service offline",
+    };
+    (title, presence.description(state))
+}
+
+fn codec_label(preset: CodecPreset) -> &'static str {
+    match preset {
+        CodecPreset::Opus5ms => "Fast",
+        CodecPreset::Opus10ms => "Balanced",
+        CodecPreset::RawPcm5ms => "Lossless",
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StreamKind {
+    Mic,
+    Speaker,
+}
+
+fn stream_status(
+    state: &RuntimeSnapshot,
+    is_disabled: bool,
+    needs_setup: bool,
+    is_muted: bool,
+    is_active: bool,
+    is_mic: bool,
+) -> (&'static str, Color32, Color32) {
+    if is_disabled {
+        ("Disabled", theme::SECONDARY, theme::SUBTLE)
+    } else if needs_setup {
+        ("Setup", theme::AMBER, theme::AMBER_BG)
+    } else if is_muted {
+        ("Muted", theme::RED, theme::RED_BG)
+    } else {
+        match state.connection {
+            ConnectionStatus::Offline => ("Offline", theme::RED, theme::RED_BG),
+            ConnectionStatus::Listening => ("Waiting", theme::SECONDARY, theme::SUBTLE),
+            ConnectionStatus::Connected { .. } if is_active => {
+                if is_mic {
+                    ("Live", theme::AMBER, theme::AMBER_BG)
+                } else {
+                    ("Live", theme::GREEN, theme::GREEN_BG)
+                }
+            }
+            ConnectionStatus::Connected { .. } => ("Ready", theme::ACCENT, theme::ACCENT_BG),
+        }
+    }
+}
+
+fn nav_tab(ui: &mut Ui, page: ConsolePage, selected: bool, enabled: bool) -> Response {
+    let label = page.label();
+    let font_id = egui::FontId::proportional(13.0);
+    let text_color = if !enabled {
+        theme::BORDER_STRONG
+    } else if selected {
+        theme::PRIMARY
+    } else {
+        theme::SECONDARY
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font_id, text_color);
+    let icon_space = 15.0;
+    let icon_gap = 7.0;
+    let pad_x = 12.0;
+    let desired = vec2(
+        (pad_x * 2.0 + icon_space + icon_gap + galley.size().x).max(82.0),
+        32.0,
+    );
+    let (rect, response) = ui.allocate_exact_size(
+        desired,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, label)
+    });
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let hovered = enabled && response.hovered();
+        let focused = enabled && response.has_focus();
+        if hovered && !selected {
+            painter.rect_filled(rect, CornerRadius::same(4), theme::SUBTLE);
+        }
+        if focused {
+            painter.rect_stroke(
+                rect.shrink(0.5),
+                CornerRadius::same(4),
+                Stroke::new(1.5_f32, theme::ACCENT),
+                StrokeKind::Inside,
+            );
+        }
+
+        let fg = if !enabled {
+            theme::BORDER_STRONG
+        } else if selected || hovered || focused {
+            theme::PRIMARY
+        } else {
+            theme::SECONDARY
+        };
+        let icon_color = if !enabled {
+            theme::BORDER_STRONG
+        } else if selected {
+            theme::ACCENT
+        } else {
+            fg
+        };
+
+        let content_w = icon_space + icon_gap + galley.size().x;
+        let start_x = rect.center().x - content_w * 0.5;
+        let icon_center = pos2(start_x + icon_space * 0.5, rect.center().y);
+        paint_nav_symbol(painter, page, icon_center, icon_color);
+
+        let text_galley =
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), egui::FontId::proportional(13.0), fg);
+        let text_pos = pos2(
+            start_x + icon_space + icon_gap,
+            rect.center().y - text_galley.size().y * 0.5,
+        );
+        painter.galley(text_pos, text_galley, fg);
+
+        if selected {
+            let line = Rect::from_center_size(
+                rect.center_bottom() - vec2(0.0, 1.0),
+                vec2((rect.width() - 18.0).max(16.0), 2.0),
+            );
+            painter.rect_filled(line, CornerRadius::same(1), theme::ACCENT);
+        }
+    }
+    response
+}
+
+fn paint_nav_symbol(painter: &egui::Painter, page: ConsolePage, c: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.35_f32, color);
+    match page {
+        ConsolePage::Overview => {
+            // Three crisp signal bars suggesting live audio overview.
+            painter.line_segment([c + vec2(-4.5, 4.5), c + vec2(-4.5, 0.0)], stroke);
+            painter.line_segment([c + vec2(0.0, 4.5), c + vec2(0.0, -4.5)], stroke);
+            painter.line_segment([c + vec2(4.5, 4.5), c + vec2(4.5, -1.8)], stroke);
+        }
+        ConsolePage::Routing => {
+            // Opposite horizontal route arrows (Phone <-> PC).
+            painter.line_segment([c + vec2(-5.5, -2.5), c + vec2(4.5, -2.5)], stroke);
+            painter.line_segment([c + vec2(2.0, -5.0), c + vec2(4.8, -2.5)], stroke);
+            painter.line_segment([c + vec2(2.0, 0.0), c + vec2(4.8, -2.5)], stroke);
+            painter.line_segment([c + vec2(5.5, 2.5), c + vec2(-4.5, 2.5)], stroke);
+            painter.line_segment([c + vec2(-2.0, 0.0), c + vec2(-4.8, 2.5)], stroke);
+            painter.line_segment([c + vec2(-2.0, 5.0), c + vec2(-4.8, 2.5)], stroke);
+        }
+        ConsolePage::Settings => {
+            // Minimal dual-slider tuning glyph.
+            painter.line_segment([c + vec2(-5.5, -2.8), c + vec2(5.5, -2.8)], stroke);
+            painter.circle_filled(c + vec2(-1.5, -2.8), 2.0, color);
+            painter.line_segment([c + vec2(-5.5, 2.8), c + vec2(5.5, 2.8)], stroke);
+            painter.circle_filled(c + vec2(2.0, 2.8), 2.0, color);
+        }
+    }
+}
+
+fn paint_stream_icon(painter: &egui::Painter, kind: StreamKind, c: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.4_f32, color);
+    match kind {
+        StreamKind::Mic => {
+            let capsule = Rect::from_center_size(c + vec2(0.0, -2.5), vec2(5.5, 8.5));
+            painter.rect_stroke(capsule, CornerRadius::same(3), stroke, StrokeKind::Middle);
+            // U-cradle approximated by clean bottom segments.
+            painter.line_segment([c + vec2(-5.0, -1.0), c + vec2(-5.0, 2.0)], stroke);
+            painter.line_segment([c + vec2(-5.0, 2.0), c + vec2(-2.5, 4.2)], stroke);
+            painter.line_segment([c + vec2(-2.5, 4.2), c + vec2(2.5, 4.2)], stroke);
+            painter.line_segment([c + vec2(2.5, 4.2), c + vec2(5.0, 2.0)], stroke);
+            painter.line_segment([c + vec2(5.0, 2.0), c + vec2(5.0, -1.0)], stroke);
+            painter.line_segment([c + vec2(0.0, 4.2), c + vec2(0.0, 6.5)], stroke);
+            painter.line_segment([c + vec2(-2.8, 6.5), c + vec2(2.8, 6.5)], stroke);
+        }
+        StreamKind::Speaker => {
+            // Geometric speaker cone + two crisp wave strokes.
+            let body = [
+                c + vec2(-5.5, -2.2),
+                c + vec2(-2.5, -2.2),
+                c + vec2(0.8, -5.0),
+                c + vec2(0.8, 5.0),
+                c + vec2(-2.5, 2.2),
+                c + vec2(-5.5, 2.2),
+                c + vec2(-5.5, -2.2),
+            ];
+            for edge in body.windows(2) {
+                painter.line_segment([edge[0], edge[1]], stroke);
+            }
+            painter.line_segment([c + vec2(3.4, -2.2), c + vec2(3.4, 2.2)], stroke);
+            painter.line_segment([c + vec2(5.8, -4.0), c + vec2(5.8, 4.0)], stroke);
+        }
+    }
+}
+
 fn page_heading(ui: &mut Ui, page: ConsolePage, presence: Presence) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(page.label()).size(25.0).strong());
+        ui.label(RichText::new(page.label()).size(22.0).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let (fg, bg) = presence.colors();
             theme::tag(ui, presence.label(), fg, bg);
@@ -942,12 +1392,12 @@ fn page_heading(ui: &mut Ui, page: ConsolePage, presence: Presence) {
 }
 
 fn phone_mark(ui: &mut Ui, presence: Presence) {
-    let (rect, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
     let center = rect.center();
     let painter = ui.painter();
     let (fg, bg) = presence.colors();
     painter.rect_filled(rect, CornerRadius::same(6), bg);
-    let phone = Rect::from_center_size(center, vec2(14.0, 22.0));
+    let phone = Rect::from_center_size(center, vec2(13.0, 21.0));
     painter.rect_stroke(
         phone,
         CornerRadius::same(3),
@@ -955,18 +1405,28 @@ fn phone_mark(ui: &mut Ui, presence: Presence) {
         StrokeKind::Inside,
     );
     painter.line_segment(
-        [center + vec2(-2.0, 7.0), center + vec2(2.0, 7.0)],
+        [center + vec2(-2.0, 6.5), center + vec2(2.0, 6.5)],
         Stroke::new(1.5_f32, fg),
     );
 }
 
-fn stream_header(ui: &mut Ui, title: &str, (status, fg, bg): (&str, Color32, Color32)) {
+fn stream_header(
+    ui: &mut Ui,
+    kind: StreamKind,
+    title: &str,
+    direction: &str,
+    (status, fg, bg): (&str, Color32, Color32),
+) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).strong());
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+        paint_stream_icon(ui.painter(), kind, icon_rect.center(), fg);
+        ui.label(RichText::new(title).size(14.0).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            theme::tag(ui, status, fg, bg)
+            theme::tag(ui, status, fg, bg);
         });
     });
+    ui.label(RichText::new(direction).size(11.0).color(theme::SECONDARY));
 }
 
 fn short_device_name(name: &str) -> String {
@@ -988,58 +1448,82 @@ fn endpoint_caption(
     let label = endpoint.map_or_else(
         || fallback.to_owned(),
         |endpoint| {
-            let name = short_device_name(&endpoint.name);
             if automatic {
-                format!("Auto · {name}")
+                format!("Auto · {}", endpoint.name)
             } else {
-                name
+                endpoint.name.clone()
             }
         },
     );
-    ui.add(Label::new(theme::secondary(label).size(11.0)).truncate())
-        .on_hover_text(endpoint.map_or(fallback, |endpoint| endpoint.name.as_str()));
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 16.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add(Label::new(theme::secondary(label).size(11.0)).truncate())
+                .on_hover_text(endpoint.map_or(fallback, |endpoint| endpoint.name.as_str()));
+        },
+    );
 }
 
-fn level_bar(ui: &mut Ui, level: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(3), theme::SUBTLE);
-    if level > 0.0 {
-        let fill = Rect::from_min_size(rect.min, vec2(rect.width() * level, rect.height()));
-        ui.painter().rect_filled(fill, CornerRadius::same(3), color);
+fn segmented_level_meter(ui: &mut Ui, level: f32, color: Color32) {
+    const SEGMENTS: usize = 16;
+    const GAP: f32 = 2.0;
+    let width = ui.available_width().max(32.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
+    let seg_w = ((rect.width() - GAP * (SEGMENTS - 1) as f32) / SEGMENTS as f32).max(1.0);
+    let clamped = level.clamp(0.0, 1.0);
+    let lit = (clamped * SEGMENTS as f32).ceil() as usize;
+    let painter = ui.painter();
+    for idx in 0..SEGMENTS {
+        let x = rect.min.x + idx as f32 * (seg_w + GAP);
+        let seg = Rect::from_min_size(pos2(x, rect.min.y), vec2(seg_w, rect.height()));
+        let fill = if idx < lit { color } else { theme::SUBTLE };
+        painter.rect_filled(seg, CornerRadius::same(1), fill);
     }
 }
 
 fn override_control(ui: &mut Ui, current: &OverrideMode, enabled: bool) -> Option<OverrideMode> {
-    ui.horizontal(|ui| {
-        let width = ((ui.available_width() - 8.0) / 3.0).max(0.0);
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.spacing_mut().button_padding.x = 6.0;
-        let mut change = None;
-        for (label, mode, tip) in [
-            ("Auto", OverrideMode::Auto, "Stream only when needed"),
-            ("On", OverrideMode::ForceOn, "Keep this stream on"),
-            ("Mute", OverrideMode::Muted, "Keep this stream off"),
-        ] {
-            let selected = *current == mode;
-            let (fg, bg, edge) = if selected {
-                (theme::ACCENT, theme::ACCENT_BG, theme::BORDER_STRONG)
-            } else {
-                (theme::PRIMARY, theme::SUBTLE, theme::BORDER)
-            };
-            let button = egui::Button::new(RichText::new(label).size(11.0).color(fg))
-                .fill(bg)
-                .stroke(Stroke::new(1.0_f32, edge))
-                .corner_radius(CornerRadius::same(4))
-                .min_size(vec2(width, 25.0))
-                .selected(selected);
-            if ui.add_enabled(enabled, button).on_hover_text(tip).clicked() && !selected {
-                change = Some(mode);
-            }
-        }
-        change
-    })
-    .inner
+    Frame::new()
+        .fill(theme::CANVAS)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().button_padding = vec2(4.0, 3.0);
+                let width = ((ui.available_width() - 4.0) / 3.0).max(0.0);
+                let mut change = None;
+                for (label, mode, tip) in [
+                    ("Auto", OverrideMode::Auto, "Stream only when needed"),
+                    ("On", OverrideMode::ForceOn, "Keep this stream on"),
+                    ("Mute", OverrideMode::Muted, "Keep this stream muted"),
+                ] {
+                    let selected = *current == mode;
+                    let (fg, bg, edge) = if selected {
+                        if mode == OverrideMode::Muted {
+                            (theme::RED, theme::RED_BG, theme::RED)
+                        } else {
+                            (theme::ACCENT, theme::ACCENT_BG, theme::ACCENT)
+                        }
+                    } else {
+                        (theme::SECONDARY, Color32::TRANSPARENT, Color32::TRANSPARENT)
+                    };
+                    let button = Button::new(RichText::new(label).size(11.0).color(fg))
+                        .fill(bg)
+                        .stroke(Stroke::new(1.0_f32, edge))
+                        .corner_radius(CornerRadius::same(3))
+                        .min_size(vec2(width, 24.0))
+                        .selected(selected);
+                    if ui.add_enabled(enabled, button).on_hover_text(tip).clicked() && !selected {
+                        change = Some(mode);
+                    }
+                }
+                change
+            })
+            .inner
+        })
+        .inner
 }
 
 fn disabled(endpoint_id: &Option<String>) -> bool {
@@ -1101,19 +1585,21 @@ fn sample_rate_tag(ui: &mut Ui, endpoints: [Option<&AudioEndpointInfo>; 4]) {
 fn notice(ui: &mut Ui, note: &str) {
     Frame::new()
         .fill(theme::AMBER_BG)
-        .inner_margin(Margin::symmetric(10, 6))
+        .stroke(Stroke::new(1.0_f32, theme::AMBER.gamma_multiply(0.45)))
+        .inner_margin(Margin::symmetric(10, 7))
         .corner_radius(CornerRadius::same(4))
         .show(ui, |ui| {
-            ui.label(RichText::new(note).size(11.5).color(theme::AMBER))
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(note).size(11.5).color(theme::AMBER));
         });
 }
 
 fn card_title(ui: &mut Ui, label: &str) {
     ui.set_width(ui.available_width());
-    ui.label(RichText::new(label).size(15.0).strong());
+    ui.label(RichText::new(label).size(14.5).strong());
 }
 
-fn metric_tag(ui: &mut Ui, text: impl Into<String>) {
+fn metric_tag(ui: &mut Ui, text: impl Into<String>) -> Response {
     Frame::new()
         .fill(theme::SUBTLE)
         .inner_margin(Margin::symmetric(8, 3))
@@ -1125,7 +1611,23 @@ fn metric_tag(ui: &mut Ui, text: impl Into<String>) {
                     .size(11.0)
                     .color(theme::SECONDARY),
             )
-        });
+        })
+        .response
+}
+
+fn clickable_metric_tag(ui: &mut Ui, text: impl Into<String>, enabled: bool) -> Response {
+    ui.add_enabled(
+        enabled,
+        Button::new(
+            RichText::new(text)
+                .monospace()
+                .size(11.0)
+                .color(theme::ACCENT),
+        )
+        .fill(theme::ACCENT_BG)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(4)),
+    )
 }
 
 fn route_row(ui: &mut Ui, label: &str, device: Option<&AudioEndpointInfo>, badge: &str) {
@@ -1213,46 +1715,57 @@ fn endpoint_picker_label(
     name
 }
 
+fn telemetry_values(state: &RuntimeSnapshot) -> [(&'static str, String); 4] {
+    let connected = matches!(state.connection, ConnectionStatus::Connected { .. });
+    let rtt = state
+        .rtt_ms
+        .filter(|_| connected)
+        .map_or_else(|| "—".to_owned(), |n| format!("{n:.0} ms"));
+    let mic_streaming = connected && state.mic_active;
+    let jitter = if mic_streaming {
+        format!("{:.1} ms", state.jitter_ms)
+    } else {
+        "—".to_owned()
+    };
+    let loss = if mic_streaming {
+        format!("{:.1}%", state.loss_pct)
+    } else {
+        "—".to_owned()
+    };
+    let frame = if connected && (state.mic_active || state.speaker_active) {
+        match state.config.codec_preset {
+            CodecPreset::Opus5ms | CodecPreset::RawPcm5ms => "5 ms",
+            CodecPreset::Opus10ms => "10 ms",
+        }
+    } else {
+        "—"
+    };
+    [
+        ("Network ping", rtt),
+        ("Mic jitter", jitter),
+        ("Mic loss", loss),
+        ("Frame", frame.to_owned()),
+    ]
+}
+
 fn telemetry(ui: &mut Ui, state: &RuntimeSnapshot) {
     theme::card(ui, |ui| {
-        card_title(ui, "Live Signal Telemetry");
-        let connected = matches!(state.connection, ConnectionStatus::Connected { .. });
-        let rtt = state
-            .rtt_ms
-            .filter(|_| connected)
-            .map_or_else(|| "—".to_owned(), |n| format!("{n:.0} ms"));
-        let jitter = if connected {
-            format!("{:.1} ms", state.jitter_ms)
-        } else {
-            "—".to_owned()
-        };
-        let loss = if connected {
-            format!("{:.1}%", state.loss_pct)
-        } else {
-            "—".to_owned()
-        };
-        let bitrate = if connected
-            && (state.mic_active || state.speaker_active)
-            && matches!(state.config.codec_preset, CodecPreset::RawPcm5ms)
-        {
-            "768 kb/s"
-        } else {
-            "—"
-        };
+        card_title(ui, "Signal telemetry");
+        let metrics = telemetry_values(state);
         ui.columns(4, |columns| {
-            for (col, (label, value)) in columns.iter_mut().zip([
-                ("RTT", rtt.as_str()),
-                ("Jitter", jitter.as_str()),
-                ("Loss", loss.as_str()),
-                ("Bitrate", bitrate),
-            ]) {
+            for (col, (label, value)) in columns.iter_mut().zip(metrics.iter()) {
                 col.label(theme::section_label(label));
                 let response = col.add(
-                    Label::new(RichText::new(value).monospace().strong().size(13.0)).truncate(),
+                    Label::new(RichText::new(value.as_str()).monospace().strong().size(13.0))
+                        .truncate(),
                 );
-                if label == "Bitrate" {
+                if *label == "Network ping" {
                     let _ = response.on_hover_text(
-                        "Nominal PCM payload per channel; measured bitrate is unavailable.",
+                        "Network round-trip ping. Actual audio delay also includes buffering and codec framing.",
+                    );
+                } else if *label == "Frame" {
+                    let _ = response.on_hover_text(
+                        "Configured audio packet frame size (5 ms or 10 ms) while streaming.",
                     );
                 }
             }
@@ -1314,4 +1827,173 @@ fn make_qr(ctx: &Context, uri: &str) -> Option<TextureHandle> {
     }
     let image = ColorImage::from_rgba_unmultiplied([side, side], &pixels);
     Some(ctx.load_texture("wren_pairing_qr", image, TextureOptions::NEAREST))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wrenaudio_net::{AppConfig, PairedPhone};
+
+    fn connected_snapshot() -> RuntimeSnapshot {
+        let mut state = RuntimeSnapshot::offline(AppConfig::default(), None);
+        state.connection = ConnectionStatus::Connected {
+            phone_id: "phone-1".into(),
+            phone_name: "Pixel 9".into(),
+        };
+        state
+    }
+
+    #[test]
+    fn presence_distinguishes_offline_waiting_and_ready() {
+        let mut state = RuntimeSnapshot::offline(AppConfig::default(), None);
+        assert_eq!(Presence::from_snapshot(&state), Presence::Offline);
+        assert_eq!(Presence::from_snapshot(&state).label(), "Offline");
+
+        state.connection = ConnectionStatus::Listening;
+        assert_eq!(Presence::from_snapshot(&state), Presence::Waiting);
+        assert_eq!(Presence::from_snapshot(&state).label(), "Waiting");
+
+        let ready = connected_snapshot();
+        assert_eq!(Presence::from_snapshot(&ready), Presence::Ready);
+        assert_eq!(Presence::from_snapshot(&ready).label(), "Ready");
+    }
+
+    #[test]
+    fn phone_privacy_mute_only_affects_microphone_presence() {
+        let mut state = connected_snapshot();
+        state.phone_privacy_muted = true;
+        state.speaker_active = true;
+        assert_eq!(Presence::from_snapshot(&state), Presence::Speaker);
+
+        state.speaker_active = false;
+        assert_eq!(Presence::from_snapshot(&state), Presence::Muted);
+        assert_eq!(
+            Presence::Muted.description(&state),
+            "Microphone is muted on your phone."
+        );
+    }
+
+    #[test]
+    fn stream_status_separates_disabled_setup_muted_waiting_and_ready() {
+        let mut state = RuntimeSnapshot::offline(AppConfig::default(), None);
+        assert_eq!(
+            stream_status(&state, true, true, true, false, true).0,
+            "Disabled"
+        );
+        assert_eq!(
+            stream_status(&state, false, true, false, false, true).0,
+            "Setup"
+        );
+        assert_eq!(
+            stream_status(&state, false, false, true, false, true).0,
+            "Muted"
+        );
+        assert_eq!(
+            stream_status(&state, false, false, false, false, true).0,
+            "Offline"
+        );
+
+        state.connection = ConnectionStatus::Listening;
+        assert_eq!(
+            stream_status(&state, false, false, false, false, true).0,
+            "Waiting"
+        );
+
+        let connected = connected_snapshot();
+        assert_eq!(
+            stream_status(&connected, false, false, false, false, true).0,
+            "Ready"
+        );
+        assert_eq!(
+            stream_status(&connected, false, false, false, true, true).0,
+            "Live"
+        );
+        assert_eq!(
+            stream_status(&connected, false, false, false, true, false).0,
+            "Live"
+        );
+    }
+
+    #[test]
+    fn pending_remove_sync_clears_on_pairing_and_stale_target() {
+        let mut config = AppConfig::default();
+        config.paired_phones.push(PairedPhone {
+            id: "abc123".into(),
+            name: "Pixel".into(),
+            public_key_b64: String::new(),
+            paired_at_unix: 1,
+        });
+        let mut state = RuntimeSnapshot::offline(config, None);
+        let mut pending = Some(PendingRemovePhone {
+            id: "abc123".into(),
+            name: "Old Name".into(),
+        });
+
+        PendingRemovePhone::sync(&mut pending, &state);
+        assert_eq!(
+            pending,
+            Some(PendingRemovePhone {
+                id: "abc123".into(),
+                name: "Pixel".into(),
+            })
+        );
+
+        state.pairing = Some(PairingStatus {
+            pin: "123456".into(),
+            uri: "wrenaudio://pair".into(),
+            remaining_seconds: 60,
+            verification_code: None,
+        });
+        PendingRemovePhone::sync(&mut pending, &state);
+        assert_eq!(pending, None);
+
+        state.pairing = None;
+        pending = Some(PendingRemovePhone {
+            id: "missing-id".into(),
+            name: "Ghost".into(),
+        });
+        PendingRemovePhone::sync(&mut pending, &state);
+        assert_eq!(pending, None);
+    }
+
+    #[test]
+    fn codec_labels_match_quality_tiers() {
+        assert_eq!(codec_label(CodecPreset::Opus5ms), "Fast");
+        assert_eq!(codec_label(CodecPreset::Opus10ms), "Balanced");
+        assert_eq!(codec_label(CodecPreset::RawPcm5ms), "Lossless");
+    }
+
+    #[test]
+    fn telemetry_hides_mic_jitter_and_loss_when_mic_inactive() {
+        let mut state = connected_snapshot();
+        state.rtt_ms = Some(12.0);
+        state.jitter_ms = 0.0;
+        state.loss_pct = 0.0;
+        state.speaker_active = true;
+        state.mic_active = false;
+        state.config.codec_preset = CodecPreset::Opus10ms;
+        assert_eq!(
+            telemetry_values(&state),
+            [
+                ("Network ping", "12 ms".to_owned()),
+                ("Mic jitter", "—".to_owned()),
+                ("Mic loss", "—".to_owned()),
+                ("Frame", "10 ms".to_owned()),
+            ]
+        );
+
+        state.mic_active = true;
+        state.jitter_ms = 1.4;
+        state.loss_pct = 0.2;
+        state.config.codec_preset = CodecPreset::Opus5ms;
+        assert_eq!(
+            telemetry_values(&state),
+            [
+                ("Network ping", "12 ms".to_owned()),
+                ("Mic jitter", "1.4 ms".to_owned()),
+                ("Mic loss", "0.2%".to_owned()),
+                ("Frame", "5 ms".to_owned()),
+            ]
+        );
+    }
 }

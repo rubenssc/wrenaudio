@@ -67,8 +67,9 @@ You need Windows 10 or 11 (x64), an Android 10+ phone, and both devices on the s
 1. **Install a virtual audio cable on Windows.** Apps need an input device to select, so install the free [VB-Audio Virtual Cable](https://vb-audio.com/Cable/). Set the cable endpoints to 48,000 Hz in `mmsys.cpl`. [docs/WINDOWS_VIRTUAL_CABLE.md](docs/WINDOWS_VIRTUAL_CABLE.md) has the full walkthrough, including a two-cable setup.
 2. **Install WrenAudio on Windows.** Download `WrenAudio-Setup-<version>-x64.exe` from the [latest release](https://github.com/rubenssc/wrenaudio/releases/latest) and run it, or use the portable zip.
 3. **Install WrenAudio on Android.** Download `wrenaudio-<version>-android.apk` from the same release on your phone and open it. Android will ask you to allow installs from your browser or file manager.
-4. **Pair.** Update both apps before pairing a new phone. In Windows, click **Pair phone**. On Android, tap **+** and scan the QR code, or choose **Enter code** and enter the PC address, port `48120`, and PIN. Compare all three groups of the verification code on both screens. If they match, click **Codes match** on Windows. For manual entry, also confirm on Android. Cancel if either code is missing or different. Existing pairs can reconnect without repeating this step.
-5. **Pick the mic in your app.** In Discord, Zoom, OBS, or Windows Sound settings, choose `CABLE Output` (or `CABLE-A Output` with two cables) as the microphone. Start talking and the phone mic turns on.
+4. **Pair.** Update both apps before pairing a new phone. In Windows, click **Pair phone**. On Android, tap **Pair a computer** or **+**. Scan the QR code, or choose **Enter code** and enter the PC address, port `48120`, and PIN. Compare all three groups of the verification code on both screens. If they match, click **Codes match** on Windows. For manual entry, also confirm on Android. Cancel if either code is missing or different. Existing pairs can reconnect without repeating this step.
+5. **Connect.** Open **Home** on Android. If the phone shows **Off**, tap **Turn on** and allow microphone access when prompted. Windows shows **Waiting** until the phone connects. **Ready** means the connection is open and audio can start on demand.
+6. **Pick the mic in your app.** In Discord, Zoom, OBS, or Windows Sound settings, choose `CABLE Output` (or `CABLE-A Output` with two cables) as the microphone. Opening that input starts the phone microphone in **Auto** mode.
 
 > [!NOTE]
 > The Windows binaries are not code-signed yet, so Microsoft Defender SmartScreen may warn on first launch. Choose **More info** and then **Run anyway**. You can check every download against `SHA256SUMS.txt` in the release.
@@ -120,6 +121,8 @@ With one virtual cable, WrenAudio uses the cable for the microphone and captures
 Android picks an audio profile to match the active streams: stereo `Media` for speaker only, `Mic` with optional boost and noise reduction, and `VoiceCommunication` when both directions run so the hardware echo canceller engages. Both sides run 48 kHz audio through bundled static `libopus` with in-band FEC and mic DTX, an adaptive jitter buffer, and PI-controlled clock-drift resampling. Windows adds RNNoise (`nnnoiseless`) and an 80 Hz high-pass filter on the microphone path.
 
 ### Quality modes
+
+Click the quality setting on Windows **Overview** or open **Settings** on either connected device. The change applies to the next stream. **Ping** measures the network round trip. Audio delay also depends on capture, encoding, buffering and playback. Windows reports jitter and packet loss for the incoming microphone stream only.
 
 The quality mode is shared over the control channel, so changing it on either device updates the other.
 

@@ -6,21 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-17
+
+**Update both devices before pairing a new phone.** Compare the verification codes on both screens before approving the connection. Existing pairings still work.
+
 ### Changed
-- Compare the verification code on Android and Windows before approving a new phone. Update both apps for pairing. Existing pairs can reconnect as before.
-- Android 11 and later use a notification to resume standby after reboot. Standby waits for Wi-Fi or a default VPN before reconnecting.
+- Windows Overview groups each audio direction with its level and mode. Select the quality badge to change modes. Removing a paired phone now requires confirmation.
+- Android Home shows connection status in the header and groups Ping, Quality and Output above the microphone and speaker controls. Setup prompts appear after pairing.
+- On Android 11 and later, tap the notification after a reboot to resume standby. WrenAudio waits for Wi-Fi or a default VPN before reconnecting.
 
 ### Fixed
-- Keep extra audio ready on Android for late and reordered packets. Smooth the edges of gaps and limit playback speed correction to 0.15%. The receiver targets 70–115 ms of buffered audio for Opus and 120–150 ms for Lossless. This adds some delay.
-- Keep automatic Windows routing from treating unrelated virtual speakers and microphones as cable endpoints. Explicit selections still take priority.
-- Wait for the phone to bind each speaker stream before sending audio, including when the microphone is already active. Retain up to 40 ms of recent audio during startup and discard stale samples.
-- Forget the old UDP address when both streams stop. Let Windows microphone playout catch up after a late wake before trimming excess buffered audio.
-- Prevent Android from reopening an obsolete audio profile while switching into or out of duplex mode.
-- Retry the last authenticated PC once before network discovery after a brief interruption.
-- Prevent late speaker packets and speaker setup retries from disrupting new audio streams. Clear stale activity after Windows audio endpoint changes and restore neutral volume when sync is disabled.
-- Route multichannel loopback audio by speaker position and reuse capture buffers.
-- Recheck trust during reconnect, restrict notification-driven resume to the app and exclude Android preferences from device transfer.
-- Require APK signature verification for local packaging and pin the Gradle distribution checksum.
+- Reduced crackling during uneven Wi-Fi delivery. Android smooths playback gaps and buffers 70–115 ms for Opus or 120–150 ms for Lossless. The extra buffering adds some delay.
+- Fixed lost audio at speaker startup and during switches to two-way audio. Windows waits for the phone to be ready and keeps up to 40 ms of recent audio for startup.
+- Improved microphone recovery after scheduling delays. Late packets and setup retries no longer disrupt new streams.
+- Fixed automatic routing when other virtual audio devices are installed, corrected multichannel playback and restored normal volume when volume sync is disabled.
+- After a brief interruption, Android retries the last authenticated PC before discovery. Reconnection checks whether the device is still paired.
+- Fixed controls hidden behind the Android navigation bar or keyboard. Windows now distinguishes waiting for a phone from a ready connection and shows speaker activity even when the phone microphone is muted.
+
+### Security
+- New pairings require explicit Windows approval. Canceling pairing closes the pending exchange.
+- Restricted notification-based resume to the Android app and excluded its preferences from device transfer.
+- Added mandatory APK signature verification to local packaging and pinned the Gradle distribution checksum.
 
 ## [0.1.1] - 2026-12-09
 
@@ -50,6 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Android application (`dev.wrenaudio.app`) with Kotlin + Jetpack Compose Quiet Signal UI, Liquid Glass navigation bar, C++20 Oboe/AAudio + `libopus 1.5.2` JNI engine, zero-WakeLock `StandbyService`, smart `Media` / `Mic` / `FullDuplexAec` profile switching, and synchronized audio quality controls.
 - Release packaging and automation: embedded Windows app icon and version metadata, Inno Setup 6 Windows installer (`packaging/windows/wrenaudio.iss`), Android release APK signing support, local packager (`scripts/build-release.ps1`), and tag-driven GitHub Releases workflow (`.github/workflows/release.yml`).
 
-[Unreleased]: https://github.com/rubenssc/wrenaudio/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/rubenssc/wrenaudio/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/rubenssc/wrenaudio/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/rubenssc/wrenaudio/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/rubenssc/wrenaudio/releases/tag/v0.1.0

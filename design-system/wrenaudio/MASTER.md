@@ -27,6 +27,10 @@ This guide covers the Windows console. See [ANDROID.md](ANDROID.md) for the Andr
 
 ## Page structure
 
-- **Overview** shows the phone connection, separate microphone and speaker controls, and the automatic routing summary.
+- **Overview** distinguishes a PC waiting for a phone from a connected phone ready for audio. Show the phone name, a shortcut to audio quality, and available connection details. Each audio card has a direction, a status, a level meter and Auto, On and Mute controls. Phone microphone privacy affects only the microphone.
 - **Routing** shows the resolved Windows endpoints and provides manual selection and Windows Sound shortcuts.
-- **Settings** groups audio quality, microphone tuning, startup and power settings, signal telemetry, and paired phones.
+- **Settings** groups audio quality, microphone tuning, startup and power settings, signal telemetry, and paired phones. Identify microphone jitter and packet loss by direction. Use a dash for unavailable readings. Ping measures the network round trip and excludes audio buffering. Confirm removal with the phone name and ID before revoking a pairing.
+
+## Visual checks
+
+Check both 560 × 620 and 480 × 580. Include an unpaired PC, a charging phone streaming in both directions, a long endpoint name, a phone with microphone privacy enabled, and the removal dialog. Keep the selected navigation tab visible and provide the full name on hover for shortened endpoints.
